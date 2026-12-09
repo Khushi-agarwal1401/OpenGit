@@ -4,6 +4,7 @@ The browser receives an HttpOnly session cookie. GitHub access tokens and the
 OpenAI key never leave the server. API clients may still use a Bearer JWT.
 """
 import uuid
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -63,6 +64,14 @@ async def github_login():
     return {"authorization_url": build_oauth_url(state), "state": state}
 
 
+def _callback_error_redirect(error: str, description: str) -> RedirectResponse:
+    params = urlencode({"error": error, "error_description": description})
+    return RedirectResponse(
+        url=f"{settings.FRONTEND_URL.rstrip('/')}/auth/callback?{params}",
+        status_code=status.HTTP_303_SEE_OTHER,
+    )
+
+
 @router.get("/github/callback")
 async def github_callback(
     request: Request,
@@ -73,27 +82,31 @@ async def github_callback(
 ):
     """Complete GitHub OAuth, create/update the user, and start a session."""
     if not verify_state_token(state):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired OAuth state. Please start the login flow again.",
-        )
+        detail = "Invalid or expired OAuth state. Please start the login flow again."
+        if format == "redirect":
+            return _callback_error_redirect("invalid_state", detail)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
     try:
         token_data = await exchange_code_for_token(code)
     except GitHubAuthError as exc:
+        if format == "redirect":
+            return _callback_error_redirect("oauth_exchange_failed", str(exc))
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
 
     access_token = token_data.get("access_token")
     token_scope = token_data.get("scope", "")
     if not access_token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Failed to obtain GitHub access token",
-        )
+        detail = "Failed to obtain GitHub access token"
+        if format == "redirect":
+            return _callback_error_redirect("missing_token", detail)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
 
     try:
         gh_user = await get_authenticated_user(access_token)
     except GitHubAuthError as exc:
+        if format == "redirect":
+            return _callback_error_redirect("profile_fetch_failed", str(exc))
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
 
     github_user_id = gh_user.get("id")

@@ -20,8 +20,8 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-# Override with the SYNC url (alembic doesn't support async directly)
-config.set_main_option("sqlalchemy.url", settings.SYNC_DATABASE_URL)
+# Use the async DATABASE_URL because run_migrations_online uses async_engine_from_config.
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
 
 
 def run_migrations_offline() -> None:

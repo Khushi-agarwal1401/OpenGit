@@ -18,7 +18,11 @@ export default function LoginPage() {
 
   const errorMessage =
     (error as any)?.response?.data?.detail ??
-    (error ? "Could not start GitHub sign-in. Please try again." : null);
+    ((error as any)?.request && !(error as any)?.response
+      ? "Cannot reach the backend API. Make sure the backend server is running on port 8000."
+      : error
+      ? "Could not start GitHub sign-in. Please try again."
+      : null);
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center">
