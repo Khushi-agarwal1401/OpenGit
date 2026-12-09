@@ -431,6 +431,7 @@ async def fetch_open_issues(
     owner: str,
     repo: str,
     since: datetime | None = None,
+    max_pages: int | None = None,
 ) -> list[dict]:
     """Fetch open issues from a repository, handling pagination."""
     issues = []
@@ -447,7 +448,7 @@ async def fetch_open_issues(
                 break
             # GitHub returns PRs in the issues endpoint — filter them out.
             issues.extend(item for item in batch if "pull_request" not in item)
-            if len(batch) < 100:
+            if len(batch) < 100 or (max_pages is not None and page >= max_pages):
                 break
             page += 1
 

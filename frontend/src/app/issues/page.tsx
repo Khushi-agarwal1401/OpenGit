@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Search, Filter, ExternalLink, MessageSquare, Brain } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Search, ExternalLink, MessageSquare, Brain, RefreshCw } from "lucide-react";
 import { api, type Issue } from "@/lib/api";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { DifficultyBadge } from "@/components/issues/DifficultyBadge";
@@ -13,19 +13,24 @@ import { formatRelativeDate, normalizeDifficultyLabel } from "@/lib/utils";
 const DIFFICULTY_LEVELS = ["level 1", "level 2", "level 3"];
 
 export default function IssuesPage() {
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [difficulty, setDifficulty] = useState("");
+  const [programSlug, setProgramSlug] = useState("");
+  const [myProjects, setMyProjects] = useState(true);
   const [showAssigned, setShowAssigned] = useState<boolean | undefined>(false);
   const [expandedIssue, setExpandedIssue] = useState<string | null>(null);
   const [assignIssue, setAssignIssue] = useState<Issue | null>(null);
 
   const { data: issues, isLoading } = useQuery({
-    queryKey: ["issues", search, difficulty, showAssigned],
+    queryKey: ["issues", search, difficulty, programSlug, myProjects, showAssigned],
     queryFn: () =>
       api.issues
         .list({
           search: search || undefined,
           difficulty: difficulty || undefined,
+          program_slug: programSlug || undefined,
+          my_projects: myProjects,
           is_assigned: showAssigned,
           state: "open",
           per_page: 50,
@@ -33,17 +38,57 @@ export default function IssuesPage() {
         .then((r) => r.data),
   });
 
+  const syncMutation = useMutation({
+    mutationFn: () => api.issues.syncOpen({ my_projects: myProjects }).then((r) => r.data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["issues"] });
+    },
+  });
+
   return (
     <DashboardLayout>
       <div className="max-w-5xl mx-auto space-y-5">
-        <div>
-          <h1 className="text-xl font-bold">Issue Explorer</h1>
-          <p className="text-sm text-muted-foreground">
-            Browse open issues from NSOC and WOCS repositories
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold">Issue Explorer &amp; AI Commentor</h1>
+            <p className="text-sm text-muted-foreground">
+              Browse unassigned issues and generate personalized AI comments to request assignment on GitHub
+            </p>
+          </div>
+          <button
+            onClick={() => syncMutation.mutate()}
+            disabled={syncMutation.isPending}
+            className="inline-flex items-center gap-2 px-3 py-2 text-sm border border-border rounded-md hover:bg-muted transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncMutation.isPending ? "animate-spin" : ""}`} />
+            {syncMutation.isPending ? "Syncing..." : "Sync Open Issues"}
+          </button>
         </div>
 
-        {/* Filters */}
+        {/* Scope & Filters */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setMyProjects(true)}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              myProjects
+                ? "bg-primary text-primary-foreground"
+                : "bg-card border border-border text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Projects I&apos;m Working On
+          </button>
+          <button
+            onClick={() => setMyProjects(false)}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              !myProjects
+                ? "bg-primary text-primary-foreground"
+                : "bg-card border border-border text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            All Monitored Projects
+          </button>
+        </div>
+
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
@@ -55,6 +100,16 @@ export default function IssuesPage() {
               className="w-full pl-9 pr-4 py-2 bg-card border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
           </div>
+
+          <select
+            value={programSlug}
+            onChange={(e) => setProgramSlug(e.target.value)}
+            className="bg-card border border-border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            <option value="">All programs</option>
+            <option value="nsoc">NSOC</option>
+            <option value="wocs">WOCS</option>
+          </select>
 
           <select
             value={difficulty}
@@ -88,9 +143,21 @@ export default function IssuesPage() {
             ))}
           </div>
         ) : !issues?.length ? (
-          <div className="text-center py-12 text-muted-foreground">
-            <Search className="w-8 h-8 mx-auto mb-3 opacity-30" />
-            <p>No issues found</p>
+          <div className="text-center py-12 text-muted-foreground space-y-3">
+            <Search className="w-8 h-8 mx-auto opacity-30" />
+            <p>
+              {myProjects
+                ? "No open unassigned issues found in the projects you've contributed to yet."
+                : "No issues found"}
+            </p>
+            {myProjects && (
+              <button
+                onClick={() => setMyProjects(false)}
+                className="px-3 py-1.5 text-xs border border-border rounded-md hover:bg-muted text-foreground"
+              >
+                Browse All Monitored NSOC &amp; WOCS Projects
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-2">
@@ -141,6 +208,16 @@ function IssueCard({
         <div className="flex items-start gap-3">
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap mb-1">
+              {issue.program_slug && (
+                <span className="px-1.5 py-0.5 text-[11px] font-medium uppercase rounded bg-muted text-muted-foreground">
+                  {issue.program_slug}
+                </span>
+              )}
+              {issue.repository_full_name && (
+                <span className="text-xs font-mono text-muted-foreground">
+                  {issue.repository_full_name}
+                </span>
+              )}
               <span className="text-xs text-muted-foreground">#{issue.github_issue_number}</span>
               {difficultyLabels.map((l) => (
                 <DifficultyBadge key={l.name} level={l.name} />
@@ -178,9 +255,10 @@ function IssueCard({
               <button
                 onClick={onRequestAssignment}
                 className="flex items-center gap-1 px-2.5 py-1 bg-primary/10 text-primary hover:bg-primary/20 rounded-md text-xs font-medium transition-colors"
+                title="Generate AI assignment request comment for GitHub"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                Request
+                AI Comment
               </button>
             )}
           </div>

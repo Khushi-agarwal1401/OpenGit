@@ -10,13 +10,15 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
 from app.core.security import decrypt_token
 from app.db.base import AsyncSessionLocal
+from app.models.issue import Issue, IssueAssignment
 from app.models.project import SyncRun
+from app.models.pull_request import PullRequest
 from app.models.repository import Repository
 from app.models.user import GithubAccount, User
 from app.services import github_service
@@ -39,6 +41,120 @@ def _get_user_lock(user_id: uuid.UUID) -> asyncio.Lock:
         lock = asyncio.Lock()
         _user_sync_locks[user_id] = lock
     return lock
+
+
+async def get_user_active_repo_ids(
+    db: AsyncSession, user_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """Return monitored repository IDs where the user has PRs or assignments."""
+    pr_repos = select(PullRequest.repository_id).where(PullRequest.author_id == user_id)
+    assigned_repos = (
+        select(Issue.repository_id)
+        .join(IssueAssignment, IssueAssignment.issue_id == Issue.id)
+        .where(IssueAssignment.user_id == user_id)
+    )
+    rows = (await db.execute(union(pr_repos, assigned_repos))).scalars().all()
+    return set(rows)
+
+
+async def sync_open_issues_for_repos(
+    db: AsyncSession,
+    *,
+    repo_ids: set[uuid.UUID],
+    access_token: str | None,
+    max_pages: int = 1,
+) -> int:
+    """Fetch and upsert open issues for the specified monitored repositories."""
+    if not repo_ids:
+        return 0
+    repos = (
+        await db.execute(
+            select(Repository).where(
+                Repository.id.in_(repo_ids),
+                Repository.is_monitored.is_(True),
+            )
+        )
+    ).scalars().all()
+    if not repos:
+        return 0
+
+    sem = asyncio.Semaphore(8)
+
+    async def _fetch_repo_issues(repo: Repository) -> tuple[Repository, list[dict]]:
+        async with sem:
+            try:
+                items = await github_service.fetch_open_issues(
+                    access_token,
+                    repo.owner,
+                    repo.name,
+                    max_pages=max_pages,
+                )
+                return repo, items
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "repo_open_issues_fetch_failed",
+                    repo=repo.full_name,
+                    error=str(exc),
+                )
+                return repo, []
+
+    results = await asyncio.gather(*[_fetch_repo_issues(repo) for repo in repos])
+    synced_count = 0
+    for repo, items in results:
+        for item in items:
+            await upsert_issue(
+                db,
+                repository=repo,
+                data=item,
+                access_token=access_token,
+                backfill_history=False,
+            )
+            synced_count += 1
+        repo.last_synced_at = datetime.now(timezone.utc)
+    await db.flush()
+    return synced_count
+
+
+async def sync_user_project_open_issues(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    my_projects: bool = True,
+    repository_id: uuid.UUID | None = None,
+    max_pages: int = 1,
+) -> dict[str, int]:
+    """On-demand sync of open issues for projects the user is working on."""
+    gh_account = (
+        await db.execute(select(GithubAccount).where(GithubAccount.user_id == user_id))
+    ).scalar_one_or_none()
+    access_token: str | None = None
+    if gh_account is not None:
+        try:
+            access_token = decrypt_token(gh_account.access_token_encrypted)
+        except Exception:  # noqa: BLE001
+            access_token = None
+
+    if repository_id is not None:
+        target_ids = {repository_id}
+    elif my_projects:
+        target_ids = await get_user_active_repo_ids(db, user_id)
+    else:
+        monitored_ids = (
+            await db.execute(select(Repository.id).where(Repository.is_monitored.is_(True)))
+        ).scalars().all()
+        target_ids = set(monitored_ids[:25])
+
+    open_synced = await sync_open_issues_for_repos(
+        db,
+        repo_ids=target_ids,
+        access_token=access_token,
+        max_pages=max_pages,
+    )
+    await db.commit()
+    return {
+        "repositories_synced": len(target_ids),
+        "open_issues_synced": open_synced,
+    }
 
 
 async def reconcile_user_contributions(
@@ -172,9 +288,19 @@ async def reconcile_user_contributions(
                     verified=True,
                     source="github_search",
                 )
+                matched_repo_ids.add(repo.id)
                 issues_assigned += 1
         except Exception as exc:  # noqa: BLE001
             logger.warning("user_assigned_issues_sync_failed", username=username, error=str(exc))
+
+        # Populate open unassigned issues in projects the user is working on
+        # so the Issue Explorer & AI Commentor works right after sign-up.
+        open_issues_synced = await sync_open_issues_for_repos(
+            db,
+            repo_ids=matched_repo_ids,
+            access_token=access_token,
+            max_pages=1,
+        )
 
         user.last_contributions_synced_at = datetime.now(timezone.utc)
         await db.commit()
@@ -185,12 +311,14 @@ async def reconcile_user_contributions(
             prs_merged=prs_merged,
             projects_matched=len(matched_repo_ids),
             issues_assigned=issues_assigned,
+            open_issues_synced=open_issues_synced,
         )
         return {
             "prs_synced": len(detailed_prs),
             "prs_merged": prs_merged,
             "projects_matched": len(matched_repo_ids),
             "issues_assigned": issues_assigned,
+            "open_issues_synced": open_issues_synced,
         }
 
 

@@ -644,6 +644,7 @@ async def test_reconcile_user_contributions_syncs_nsoc_and_wocs_prs(
         patch("app.services.github_service.search_user_pull_requests", AsyncMock(return_value=search_prs)),
         patch("app.services.github_service.search_user_assigned_issues", AsyncMock(return_value=[])),
         patch("app.services.github_service.get_pull_request", AsyncMock(side_effect=fake_get_pr)),
+        patch("app.services.github_service.fetch_open_issues", AsyncMock(return_value=[])),
     ):
         summary = await reconcile_user_contributions(db, contributor_user.id)
 
@@ -657,3 +658,76 @@ async def test_reconcile_user_contributions_syncs_nsoc_and_wocs_prs(
     assert len(prs) == 2
     await db.refresh(contributor_user)
     assert contributor_user.last_contributions_synced_at is not None
+
+
+async def test_list_issues_my_projects_and_compact_difficulty_filter(
+    db: AsyncSession,
+    nsoc_repo: Repository,
+    wocs_repo: Repository,
+    contributor_user: User,
+):
+    from httpx import ASGITransport, AsyncClient
+    from app.api.deps import get_current_user
+    from app.db.base import get_db
+    from app.main import app
+    from app.models.issue import Issue, IssueLabel
+    from app.models.pull_request import PullRequest
+
+    # User is only working on nsoc_repo (has a PR there), not wocs_repo.
+    db.add(
+        PullRequest(
+            repository_id=nsoc_repo.id,
+            github_pr_id=88001,
+            github_pr_number=88,
+            title="My NSOC PR",
+            state="open",
+            github_url=f"https://github.com/{nsoc_repo.full_name}/pull/88",
+            author_id=contributor_user.id,
+            author_github_username=contributor_user.username,
+            is_merged=False,
+        )
+    )
+    my_issue = Issue(
+        repository_id=nsoc_repo.id,
+        github_issue_id=99001,
+        github_issue_number=99,
+        title="Unassigned NSOC task",
+        state="open",
+        github_url=f"https://github.com/{nsoc_repo.full_name}/issues/99",
+        is_assigned=False,
+    )
+    other_issue = Issue(
+        repository_id=wocs_repo.id,
+        github_issue_id=99002,
+        github_issue_number=100,
+        title="Unassigned WOCS task",
+        state="open",
+        github_url=f"https://github.com/{wocs_repo.full_name}/issues/100",
+        is_assigned=False,
+    )
+    db.add_all([my_issue, other_issue])
+    await db.flush()
+    db.add_all([
+        IssueLabel(issue_id=my_issue.id, name="level3"),
+        IssueLabel(issue_id=other_issue.id, name="level 3"),
+    ])
+    await db.commit()
+
+    async def _override_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_current_user] = lambda: contributor_user
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get(
+                "/api/v1/issues",
+                params={"my_projects": "true", "is_assigned": "false", "difficulty": "level 3"},
+            )
+            assert resp.status_code == 200
+            items = resp.json()
+            assert len(items) == 1
+            assert items[0]["github_issue_number"] == 99
+            assert items[0]["repository_full_name"] == nsoc_repo.full_name
+    finally:
+        app.dependency_overrides.clear()

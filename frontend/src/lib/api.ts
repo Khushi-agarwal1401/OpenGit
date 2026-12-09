@@ -107,6 +107,9 @@ export interface IssueLabel {
 export interface Issue {
   id: string;
   repository_id: string;
+  repository_full_name?: string | null;
+  program_slug?: string | null;
+  program_year?: number | null;
   github_issue_number: number;
   title: string;
   body: string | null;
@@ -402,8 +405,10 @@ export const api = {
 
   issues: {
     list: (params?: {
-      program_year_id?: string;
+      program_slug?: string;
+      program_year?: number;
       repository_id?: string;
+      my_projects?: boolean;
       state?: string;
       is_assigned?: boolean;
       difficulty?: string;
@@ -411,6 +416,11 @@ export const api = {
       page?: number;
       per_page?: number;
     }): Promise<AxiosResponse<Issue[]>> => client.get("/issues", { params }),
+    syncOpen: (params?: {
+      my_projects?: boolean;
+      repository_id?: string;
+    }): Promise<AxiosResponse<{ repositories_synced: number; open_issues_synced: number }>> =>
+      client.post("/issues/sync-open", null, { params }),
     get: (id: string): Promise<AxiosResponse<Issue>> => client.get(`/issues/${id}`),
     analyze: (id: string): Promise<AxiosResponse<{ message: string }>> =>
       client.post(`/issues/${id}/analyze`),

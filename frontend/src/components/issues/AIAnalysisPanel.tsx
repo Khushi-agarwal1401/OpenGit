@@ -23,9 +23,7 @@ export function AIAnalysisPanel({ issueId }: Props) {
   const { mutate: triggerAnalysis, isPending } = useMutation({
     mutationFn: () => api.issues.analyze(issueId),
     onSuccess: () => {
-      setTimeout(() => {
-        queryClient.invalidateQueries({ queryKey: ["issue-analysis", issueId] });
-      }, 3000);
+      queryClient.invalidateQueries({ queryKey: ["issue-analysis", issueId] });
     },
   });
 

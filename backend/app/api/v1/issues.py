@@ -37,6 +37,11 @@ from app.services.comment_workflow_service import (
     sync_issue_from_github_payload,
 )
 from app.services.scoring_service import normalize_label
+from app.services.user_sync_service import (
+    get_user_active_repo_ids,
+    sync_open_issues_for_repos,
+    sync_user_project_open_issues,
+)
 from app.tasks.analysis_tasks import run_issue_analysis
 
 router = APIRouter(prefix="/issues", tags=["issues"])
@@ -45,6 +50,21 @@ ISSUE_LOAD = (
     selectinload(Issue.labels),
     selectinload(Issue.repository).selectinload(Repository.program_year).selectinload(ProgramYear.program),
 )
+
+
+def _difficulty_variants(label: str) -> list[str]:
+    normalized = normalize_label(label)
+    if normalized.startswith("level ") and normalized[-1] in ("1", "2", "3"):
+        n = normalized[-1]
+        return [
+            f"level {n}",
+            f"level{n}",
+            f"level-{n}",
+            f"level_{n}",
+            f"level:{n}",
+            f"level: {n}",
+        ]
+    return [normalized]
 
 
 def _issue_query():
@@ -57,6 +77,7 @@ async def list_issues(
     program_slug: Optional[str] = None,
     program_year: Optional[int] = None,
     repository_id: Optional[uuid.UUID] = None,
+    my_projects: bool = False,
     state: Optional[str] = Query(None, pattern="^(open|closed|all)$"),
     is_assigned: Optional[bool] = None,
     difficulty: Optional[str] = None,
@@ -64,8 +85,42 @@ async def list_issues(
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ):
+    my_repo_ids: set[uuid.UUID] | None = None
+    if my_projects:
+        my_repo_ids = await get_user_active_repo_ids(db, current_user.id)
+        if not my_repo_ids:
+            return []
+        if settings.APP_ENV.lower() != "test":
+            has_unassigned = (
+                await db.execute(
+                    select(Issue.id)
+                    .where(
+                        Issue.repository_id.in_(my_repo_ids),
+                        Issue.state == "open",
+                        Issue.is_assigned.is_(False),
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if has_unassigned is None:
+                gh = (
+                    await db.execute(
+                        select(GithubAccount).where(GithubAccount.user_id == current_user.id)
+                    )
+                ).scalar_one_or_none()
+                token: str | None = None
+                if gh is not None:
+                    try:
+                        token = decrypt_token(gh.access_token_encrypted)
+                    except Exception:  # noqa: BLE001
+                        token = None
+                await sync_open_issues_for_repos(
+                    db, repo_ids=my_repo_ids, access_token=token, max_pages=1
+                )
+                await db.commit()
+
     query = (
         _issue_query()
         .join(Repository, Issue.repository_id == Repository.id)
@@ -74,6 +129,8 @@ async def list_issues(
         .where(Repository.is_monitored.is_(True))
     )
 
+    if my_repo_ids is not None:
+        query = query.where(Issue.repository_id.in_(my_repo_ids))
     if repository_id:
         query = query.where(Issue.repository_id == repository_id)
     if program_id:
@@ -98,10 +155,10 @@ async def list_issues(
         )
 
     if difficulty:
-        normalized = normalize_label(difficulty)
+        variants = _difficulty_variants(difficulty)
         query = (
             query.join(IssueLabel, IssueLabel.issue_id == Issue.id)
-            .where(func.lower(func.trim(IssueLabel.name)) == normalized)
+            .where(func.lower(func.trim(IssueLabel.name)).in_(variants))
             .distinct()
         )
 
@@ -112,6 +169,22 @@ async def list_issues(
         .limit(per_page)
     )
     return result.scalars().unique().all()
+
+
+@router.post("/sync-open")
+async def sync_open_issues(
+    my_projects: bool = Query(True),
+    repository_id: Optional[uuid.UUID] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Fetch open unassigned issues from GitHub for the user's active projects."""
+    return await sync_user_project_open_issues(
+        db,
+        current_user.id,
+        my_projects=my_projects,
+        repository_id=repository_id,
+    )
 
 
 @router.get("/{issue_id}", response_model=IssueDetailSchema)
@@ -133,26 +206,52 @@ async def get_issue(
     return issue
 
 
-@router.post("/{issue_id}/analyze", status_code=202)
+@router.post("/{issue_id}/analyze", status_code=200)
 async def trigger_analysis(
     issue_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Enqueue advisory AI analysis. Analysis never affects scoring."""
+    """Run advisory AI analysis directly so it works even without Celery workers."""
     if not settings.ai_configured:
         raise HTTPException(
             status_code=503,
             detail="AI analysis is not configured. Set OPENAI_API_KEY.",
         )
-    issue = (
-        await db.execute(select(Issue).where(Issue.id == issue_id))
+    issue = await _load_issue_for_assignment(db, issue_id)
+    repository = issue.repository
+    gh = (
+        await db.execute(select(GithubAccount).where(GithubAccount.user_id == current_user.id))
     ).scalar_one_or_none()
-    if not issue:
-        raise HTTPException(status_code=404, detail="Issue not found")
+    access_token = ""
+    if gh is not None:
+        try:
+            access_token = decrypt_token(gh.access_token_encrypted)
+        except Exception:  # noqa: BLE001
+            access_token = ""
 
-    run_issue_analysis.delay(str(issue_id), str(current_user.id))
-    return {"message": "Analysis enqueued", "issue_id": str(issue_id)}
+    if access_token:
+        context = await gather_issue_context(
+            access_token=access_token, repository=repository, issue=issue
+        )
+    else:
+        context = {
+            "raw_comments": [],
+            "previous_attempts": [],
+            "readme": "",
+            "contributing": "",
+            "code_context": "",
+        }
+
+    await ensure_issue_analysis(
+        db,
+        issue=issue,
+        labels=[label.name for label in issue.labels],
+        context=context,
+        force_refresh=True,
+    )
+    await db.commit()
+    return {"message": "Analysis complete", "issue_id": str(issue_id)}
 
 
 @router.get("/{issue_id}/analysis", response_model=Optional[AIAnalysisSchema])
