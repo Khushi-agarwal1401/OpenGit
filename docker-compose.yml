@@ -1,0 +1,144 @@
+version: "3.9"
+
+services:
+  # ---- PostgreSQL ----
+  postgres:
+    image: postgres:16-alpine
+    container_name: tracker_postgres
+    environment:
+      POSTGRES_USER: tracker
+      POSTGRES_PASSWORD: tracker
+      POSTGRES_DB: tracker_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tracker -d tracker_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ---- Redis ----
+  redis:
+    image: redis:7-alpine
+    container_name: tracker_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---- Backend API ----
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tracker_api
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tracker:tracker@postgres:5432/tracker_db
+      SYNC_DATABASE_URL: postgresql://tracker:tracker@postgres:5432/tracker_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: >
+      sh -c "alembic upgrade head &&
+             python -m app.db.seed &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+  # ---- Celery Worker (webhooks queue) ----
+  worker-webhooks:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tracker_worker_webhooks
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tracker:tracker@postgres:5432/tracker_db
+      SYNC_DATABASE_URL: postgresql://tracker:tracker@postgres:5432/tracker_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: celery -A app.tasks.celery_app worker -Q webhooks -c 2 -l info
+
+  # ---- Celery Worker (analysis queue) ----
+  worker-analysis:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tracker_worker_analysis
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tracker:tracker@postgres:5432/tracker_db
+      SYNC_DATABASE_URL: postgresql://tracker:tracker@postgres:5432/tracker_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: celery -A app.tasks.celery_app worker -Q analysis -c 2 -l info
+
+  # ---- Celery Worker (sync queue) ----
+  worker-sync:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tracker_worker_sync
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tracker:tracker@postgres:5432/tracker_db
+      SYNC_DATABASE_URL: postgresql://tracker:tracker@postgres:5432/tracker_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: celery -A app.tasks.celery_app worker -Q sync -c 1 -l info
+
+  # ---- Frontend ----
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: tracker_frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+  redis_data:
