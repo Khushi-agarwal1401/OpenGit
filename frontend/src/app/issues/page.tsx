@@ -8,7 +8,7 @@ import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { DifficultyBadge } from "@/components/issues/DifficultyBadge";
 import { AIAnalysisPanel } from "@/components/issues/AIAnalysisPanel";
 import { AssignmentRequestModal } from "@/components/issues/AssignmentRequestModal";
-import { formatRelativeDate } from "@/lib/utils";
+import { formatRelativeDate, normalizeDifficultyLabel } from "@/lib/utils";
 
 const DIFFICULTY_LEVELS = ["level 1", "level 2", "level 3"];
 
@@ -132,7 +132,7 @@ function IssueCard({
   onRequestAssignment: () => void;
 }) {
   const difficultyLabels = issue.labels.filter((l) =>
-    ["level 1", "level 2", "level 3"].includes(l.name.toLowerCase().trim())
+    ["level 1", "level 2", "level 3"].includes(normalizeDifficultyLabel(l.name))
   );
 
   return (

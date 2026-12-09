@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_user, get_db
+from app.core.config import settings
 from app.models.award import ManualReviewFlag, PointAward
 from app.models.issue import Issue, IssueAssignment, IssueLabel
 from app.models.program import Program, ProgramYear
@@ -217,6 +218,26 @@ async def _load_awards(
     return list(result.scalars().all())
 
 
+@router.post("/me/sync", summary="Reconcile my GitHub PRs and assignments across NSOC/WOCS")
+async def sync_my_contributions(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.user_sync_service import reconcile_user_contributions
+
+    return await reconcile_user_contributions(db, current_user.id)
+
+
+async def _ensure_user_synced(db: AsyncSession, current_user: User) -> None:
+    if (
+        current_user.last_contributions_synced_at is None
+        and settings.APP_ENV.lower() != "test"
+    ):
+        from app.services.user_sync_service import reconcile_user_contributions
+
+        await reconcile_user_contributions(db, current_user.id)
+
+
 @router.get("/me", summary="Overview of my contributions")
 async def get_my_overview(
     program_slug: Optional[str] = None,
@@ -224,6 +245,7 @@ async def get_my_overview(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_user_synced(db, current_user)
     assignment_query = (
         select(func.count(IssueAssignment.id))
         .join(Issue, Issue.id == IssueAssignment.issue_id)
@@ -242,6 +264,11 @@ async def get_my_overview(
 
     pr_query = (
         select(PullRequest)
+        .options(
+            selectinload(PullRequest.repository)
+            .selectinload(Repository.program_year)
+            .selectinload(ProgramYear.program)
+        )
         .join(Repository, Repository.id == PullRequest.repository_id)
         .join(ProgramYear, ProgramYear.id == Repository.program_year_id)
         .join(Program, Program.id == ProgramYear.program_id)
@@ -250,6 +277,11 @@ async def get_my_overview(
     pr_query = _apply_program_filters(pr_query, program_slug, year)
     all_prs = list((await db.execute(pr_query)).scalars().all())
     merged_prs = [pr for pr in all_prs if pr.is_merged]
+    distinct_repos = {pr.repository_id for pr in all_prs}
+    nsoc_repos = {pr.repository_id for pr in all_prs if pr.program_slug == "nsoc"}
+    wocs_repos = {pr.repository_id for pr in all_prs if pr.program_slug == "wocs"}
+    nsoc_merged = sum(1 for pr in merged_prs if pr.program_slug == "nsoc")
+    wocs_merged = sum(1 for pr in merged_prs if pr.program_slug == "wocs")
 
     points_summary = await get_user_points_summary(
         db, current_user.id, program_slug=program_slug, year=year
@@ -290,6 +322,11 @@ async def get_my_overview(
         "assigned_issues": int(assigned_issues or 0),
         "pull_requests_opened": len(all_prs),
         "pull_requests_merged": len(merged_prs),
+        "nsoc_pull_requests_merged": nsoc_merged,
+        "wocs_pull_requests_merged": wocs_merged,
+        "projects_worked_on": len(distinct_repos),
+        "nsoc_projects_worked_on": len(nsoc_repos),
+        "wocs_projects_worked_on": len(wocs_repos),
         "total_points": total_points,
         "points_by_program": points_summary,
         "monitored_repositories": monitored_repositories,
@@ -297,6 +334,7 @@ async def get_my_overview(
         "monitored_wocs_repositories": monitored_repositories.get("wocs", 0),
         "open_unassigned_issues": int(open_unassigned_issues or 0),
         "awards_count": sum(p["contributions"] for p in points_summary),
+        "last_contributions_synced_at": current_user.last_contributions_synced_at,
     }
 
 
@@ -335,6 +373,7 @@ async def get_my_pull_requests(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _ensure_user_synced(db, current_user)
     query = (
         select(PullRequest)
         .options(*PR_LOAD)
@@ -390,6 +429,7 @@ async def get_my_history(
     db: AsyncSession = Depends(get_db),
 ):
     """Full contribution history with an explanation for every points status."""
+    await _ensure_user_synced(db, current_user)
     pr_query = (
         select(PullRequest)
         .options(*PR_LOAD)

@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { GitPullRequest, BookOpen, Award, ExternalLink } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { GitPullRequest, BookOpen, Award, ExternalLink, RefreshCw, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { DifficultyBadge } from "@/components/issues/DifficultyBadge";
@@ -11,7 +11,18 @@ import { formatDate, formatRelativeDate, getPRStatusColor, cn } from "@/lib/util
 type Tab = "assignments" | "prs" | "points";
 
 export default function ContributionsPage() {
-  const [tab, setTab] = useState<Tab>("assignments");
+  const [tab, setTab] = useState<Tab>("prs");
+  const queryClient = useQueryClient();
+
+  const { mutate: syncContributions, isPending: isSyncing } = useMutation({
+    mutationFn: () => api.contributions.sync(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["my-assignments"] });
+      queryClient.invalidateQueries({ queryKey: ["my-prs"] });
+      queryClient.invalidateQueries({ queryKey: ["my-points"] });
+      queryClient.invalidateQueries({ queryKey: ["overview"] });
+    },
+  });
 
   const { data: assignments } = useQuery({
     queryKey: ["my-assignments"],
@@ -31,11 +42,26 @@ export default function ContributionsPage() {
   return (
     <DashboardLayout>
       <div className="max-w-4xl mx-auto space-y-5">
-        <div>
-          <h1 className="text-xl font-bold">My Contributions</h1>
-          <p className="text-sm text-muted-foreground">
-            Your assignments, pull requests, and points
-          </p>
+        <div className="flex items-center justify-between gap-4 flex-wrap">
+          <div>
+            <h1 className="text-xl font-bold">My Contributions</h1>
+            <p className="text-sm text-muted-foreground">
+              Your assignments, pull requests, and points across NSOC and WOCS
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => syncContributions()}
+            disabled={isSyncing}
+            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-border rounded-md hover:bg-muted disabled:opacity-50"
+          >
+            {isSyncing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            {isSyncing ? "Syncing…" : "Refresh from GitHub"}
+          </button>
         </div>
 
         {/* Tabs */}
@@ -120,7 +146,19 @@ export default function ContributionsPage() {
                   className="bg-card border border-border rounded-lg p-4 flex items-start justify-between gap-3"
                 >
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex items-center gap-2 mb-1 flex-wrap">
+                      {pr.program_slug && (
+                        <span
+                          className={cn(
+                            "px-2 py-0.5 text-xs rounded-full font-semibold uppercase",
+                            pr.program_slug === "nsoc"
+                              ? "bg-blue-500/10 text-blue-600 dark:text-blue-400"
+                              : "bg-purple-500/10 text-purple-600 dark:text-purple-400"
+                          )}
+                        >
+                          {pr.program_slug}
+                        </span>
+                      )}
                       <span
                         className={cn(
                           "px-2 py-0.5 text-xs rounded-full font-medium",
@@ -129,6 +167,11 @@ export default function ContributionsPage() {
                       >
                         {pr.is_merged ? "Merged" : pr.state}
                       </span>
+                      {pr.repository_full_name && (
+                        <span className="text-xs font-mono text-muted-foreground">
+                          {pr.repository_full_name}
+                        </span>
+                      )}
                       <span className="text-xs text-muted-foreground">#{pr.github_pr_number}</span>
                     </div>
                     <p className="text-sm font-medium">{pr.title}</p>

@@ -136,15 +136,20 @@ export interface AIAnalysis {
 
 export interface PullRequest {
   id: string;
-  repository_id: string;
+  repository_id?: string;
+  repository_full_name?: string | null;
+  program_slug?: string | null;
+  program_year?: number | null;
   github_pr_number: number;
   title: string;
   state: string;
   github_url: string;
-  author_github_username: string | null;
+  author_github_username?: string | null;
   is_merged: boolean;
   merged_at: string | null;
   created_at: string | null;
+  points_status?: string;
+  points_explanation?: string;
 }
 
 export interface PointAward {
@@ -156,6 +161,14 @@ export interface PointAward {
   difficulty_label: string;
   points_awarded: number;
   awarded_at: string;
+  award_note?: string | null;
+  program_slug?: string | null;
+  program_name?: string | null;
+  program_year?: number | null;
+  issue_number?: number | null;
+  issue_title?: string | null;
+  pull_request_number?: number | null;
+  github_url?: string | null;
 }
 
 export interface PointsSummary {
@@ -221,12 +234,18 @@ export interface ContributionOverview {
   assigned_issues: number;
   pull_requests_opened: number;
   pull_requests_merged: number;
+  nsoc_pull_requests_merged?: number;
+  wocs_pull_requests_merged?: number;
+  projects_worked_on?: number;
+  nsoc_projects_worked_on?: number;
+  wocs_projects_worked_on?: number;
   total_points: number;
   points_by_program: PointsSummary[];
   monitored_repositories?: Record<string, number>;
   monitored_nsoc_repositories?: number;
   monitored_wocs_repositories?: number;
   open_unassigned_issues?: number;
+  last_contributions_synced_at?: string | null;
 }
 
 export interface ProjectMentor {
@@ -418,16 +437,35 @@ export const api = {
   },
 
   contributions: {
-    getOverview: (): Promise<AxiosResponse<ContributionOverview>> =>
-      client.get("/contributions/me"),
-    getAssignments: (): Promise<AxiosResponse<Issue[]>> =>
-      client.get("/contributions/me/assignments"),
-    getPullRequests: (state?: string): Promise<AxiosResponse<PullRequest[]>> =>
-      client.get("/contributions/me/pull-requests", { params: state ? { state } : {} }),
-    getPoints: (): Promise<AxiosResponse<PointsSummary[]>> =>
-      client.get("/contributions/me/points"),
-    getAwards: (): Promise<AxiosResponse<PointAward[]>> =>
-      client.get("/contributions/me/awards"),
+    getOverview: (program_slug?: string): Promise<AxiosResponse<ContributionOverview>> =>
+      client.get("/contributions/me", { params: program_slug ? { program_slug } : {} }),
+    getAssignments: (program_slug?: string): Promise<AxiosResponse<Issue[]>> =>
+      client.get("/contributions/me/assignments", {
+        params: program_slug ? { program_slug } : {},
+      }),
+    getPullRequests: (state?: string, program_slug?: string): Promise<AxiosResponse<PullRequest[]>> =>
+      client.get("/contributions/me/pull-requests", {
+        params: {
+          ...(state ? { state } : {}),
+          ...(program_slug ? { program_slug } : {}),
+        },
+      }),
+    getPoints: (program_slug?: string): Promise<AxiosResponse<PointsSummary[]>> =>
+      client.get("/contributions/me/points", {
+        params: program_slug ? { program_slug } : {},
+      }),
+    getAwards: (program_slug?: string): Promise<AxiosResponse<PointAward[]>> =>
+      client.get("/contributions/me/awards", {
+        params: program_slug ? { program_slug } : {},
+      }),
+    sync: (): Promise<
+      AxiosResponse<{
+        prs_synced: number;
+        prs_merged: number;
+        projects_matched: number;
+        issues_assigned: number;
+      }>
+    > => client.post("/contributions/me/sync"),
   },
 
   leaderboard: {

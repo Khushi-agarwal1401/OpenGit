@@ -10,46 +10,63 @@ import { DifficultyBadge } from "@/components/issues/DifficultyBadge";
 import { formatDate } from "@/lib/utils";
 
 export default function NSOCDashboard() {
+  const { data: overview } = useQuery({
+    queryKey: ["overview", "nsoc"],
+    queryFn: () => api.contributions.getOverview("nsoc").then((r) => r.data),
+  });
+
   const { data: points } = useQuery({
-    queryKey: ["my-points"],
-    queryFn: () => api.contributions.getPoints().then((r) => r.data),
+    queryKey: ["my-points", "nsoc"],
+    queryFn: () => api.contributions.getPoints("nsoc").then((r) => r.data),
   });
 
   const { data: assignments } = useQuery({
-    queryKey: ["my-assignments"],
-    queryFn: () => api.contributions.getAssignments().then((r) => r.data),
+    queryKey: ["my-assignments", "nsoc"],
+    queryFn: () => api.contributions.getAssignments("nsoc").then((r) => r.data),
   });
 
   const { data: prs } = useQuery({
-    queryKey: ["my-prs"],
-    queryFn: () => api.contributions.getPullRequests().then((r) => r.data),
+    queryKey: ["my-prs", "nsoc"],
+    queryFn: () => api.contributions.getPullRequests(undefined, "nsoc").then((r) => r.data),
   });
 
   const { data: awards } = useQuery({
-    queryKey: ["my-awards"],
-    queryFn: () => api.contributions.getAwards().then((r) => r.data),
+    queryKey: ["my-awards", "nsoc"],
+    queryFn: () => api.contributions.getAwards("nsoc").then((r) => r.data),
   });
 
   const nsocPoints = points?.filter((p) => p.program_slug === "nsoc") ?? [];
   const nsocTotal = nsocPoints.reduce((sum, p) => sum + p.total_points, 0);
-  const nsocMerged = prs?.filter((pr) => pr.is_merged).length ?? 0;
-  const nsocAwards = awards?.filter((a) => {
-    // We don't have program slug directly on award in this response — show all for now
-    return true;
-  }) ?? [];
+  const nsocMerged =
+    overview?.pull_requests_merged ?? prs?.filter((pr) => pr.is_merged).length ?? 0;
+  const nsocProjectsWorkedOn = overview?.projects_worked_on ?? 0;
+  const nsocAwards = awards ?? [];
 
   return (
     <DashboardLayout>
       <div className="max-w-5xl mx-auto space-y-6">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-blue-500/10 rounded-lg">
-            <Zap className="w-5 h-5 text-blue-500" />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-blue-500/10 rounded-lg">
+              <Zap className="w-5 h-5 text-blue-500" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold">NSOC Dashboard</h1>
+              <p className="text-sm text-muted-foreground">
+                Null Setters Open Source contributions
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-xl font-bold">NSOC Dashboard</h1>
-            <p className="text-sm text-muted-foreground">
-              Null Setters Open Source contributions
-            </p>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="px-2 py-1 rounded-md bg-green-500/10 text-green-600 dark:text-green-400 font-medium">
+              Level 1: 3 pts
+            </span>
+            <span className="px-2 py-1 rounded-md bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 font-medium">
+              Level 2: 5 pts
+            </span>
+            <span className="px-2 py-1 rounded-md bg-red-500/10 text-red-600 dark:text-red-400 font-medium">
+              Level 3: 10 pts
+            </span>
           </div>
         </div>
 
@@ -71,12 +88,14 @@ export default function NSOCDashboard() {
           <MetricCard
             title="PRs Merged"
             value={nsocMerged}
+            subtitle={`${prs?.length ?? 0} total PRs`}
             icon={GitMerge}
             iconColor="text-indigo-500"
           />
           <MetricCard
-            title="Contributions"
-            value={nsocPoints.reduce((s, p) => s + p.contributions, 0)}
+            title="Projects Worked On"
+            value={nsocProjectsWorkedOn}
+            subtitle="NSOC repositories"
             icon={Zap}
             iconColor="text-blue-400"
           />
@@ -102,6 +121,33 @@ export default function NSOCDashboard() {
                   </p>
                 </div>
                 <span className="text-lg font-bold text-blue-500">{summary.total_points} pts</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Recent awards */}
+        {nsocAwards.length > 0 && (
+          <div className="bg-card border border-border rounded-lg divide-y divide-border">
+            <div className="px-4 py-3">
+              <h2 className="text-sm font-semibold">Recent NSOC Point Awards</h2>
+            </div>
+            {nsocAwards.slice(0, 15).map((award) => (
+              <div key={award.id} className="flex items-center justify-between p-4 gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <DifficultyBadge level={award.difficulty_label} />
+                    <span className="text-xs text-muted-foreground">
+                      {formatDate(award.awarded_at)}
+                    </span>
+                  </div>
+                  <p className="text-sm font-medium truncate mt-1">
+                    {award.issue_title ?? `Issue #${award.issue_number ?? "—"}`}
+                  </p>
+                </div>
+                <span className="text-sm font-bold text-blue-500 shrink-0">
+                  +{award.points_awarded} pts
+                </span>
               </div>
             ))}
           </div>

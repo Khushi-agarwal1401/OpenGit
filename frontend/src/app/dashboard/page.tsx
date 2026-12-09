@@ -69,6 +69,11 @@ export default function DashboardPage() {
           <MetricCard
             title="PRs Merged"
             value={isLoading ? "—" : overview?.pull_requests_merged ?? 0}
+            subtitle={
+              overview
+                ? `${overview.projects_worked_on ?? 0} project${(overview.projects_worked_on ?? 0) === 1 ? "" : "s"} worked on`
+                : undefined
+            }
             icon={GitMerge}
             iconColor="text-purple-500"
           />

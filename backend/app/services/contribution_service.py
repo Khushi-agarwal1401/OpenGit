@@ -408,6 +408,11 @@ async def upsert_pull_request(
     merged = bool(data.get("merged") or data.get("merged_at"))
     author_login = (data.get("user") or {}).get("login")
     author_account = await find_github_account(db, author_login)
+    pr_labels = [
+        lbl.get("name") if isinstance(lbl, dict) else str(lbl)
+        for lbl in (data.get("labels") or [])
+        if (lbl.get("name") if isinstance(lbl, dict) else lbl)
+    ]
 
     if pr is None:
         pr = PullRequest(
@@ -423,6 +428,7 @@ async def upsert_pull_request(
             is_merged=merged,
             merged_at=parse_github_datetime(data.get("merged_at")),
             merged_by_github_username=(data.get("merged_by") or {}).get("login"),
+            labels=pr_labels,
             created_at=parse_github_datetime(data.get("created_at")),
             updated_at=parse_github_datetime(data.get("updated_at")),
         )
@@ -438,6 +444,8 @@ async def upsert_pull_request(
         pr.merged_by_github_username = (
             (data.get("merged_by") or {}).get("login") or pr.merged_by_github_username
         )
+        if "labels" in data:
+            pr.labels = pr_labels
         pr.created_at = parse_github_datetime(data.get("created_at")) or pr.created_at
         pr.updated_at = parse_github_datetime(data.get("updated_at")) or pr.updated_at
         if author_login:

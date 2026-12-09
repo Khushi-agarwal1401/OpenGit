@@ -636,6 +636,15 @@ async def _sync_single_program(
             str(triggered_by_id) if triggered_by_id else None,
         )
 
+    if settings.APP_ENV.lower() != "test" and enqueue_issue_sync:
+        from app.services.user_sync_service import reconcile_user_contributions
+
+        user_ids = (
+            await db.execute(select(GithubAccount.user_id))
+        ).scalars().all()
+        for uid in user_ids:
+            await reconcile_user_contributions(db, uid)
+
     return sync_run
 
 

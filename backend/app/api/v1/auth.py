@@ -3,6 +3,7 @@
 The browser receives an HttpOnly session cookie. GitHub access tokens and the
 OpenAI key never leave the server. API clients may still use a Bearer JWT.
 """
+import asyncio
 import uuid
 from urllib.parse import urlencode
 
@@ -179,6 +180,11 @@ async def github_callback(
         user.is_admin = True
 
     await db.commit()
+
+    if settings.APP_ENV.lower() != "test":
+        from app.services.user_sync_service import run_post_auth_reconciliation
+
+        asyncio.create_task(run_post_auth_reconciliation(user.id))
 
     jwt_token = create_access_token(
         data={"sub": str(user_id), "github_username": github_username}

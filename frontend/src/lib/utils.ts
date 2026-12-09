@@ -24,8 +24,14 @@ export function formatRelativeDate(dateStr: string | null | undefined): string {
   }
 }
 
+export function normalizeDifficultyLabel(level: string): string {
+  const cleaned = level.toLowerCase().trim();
+  const match = /^level[\s:_-]*([123])$/.exec(cleaned);
+  return match ? `level ${match[1]}` : cleaned;
+}
+
 export function getDifficultyColor(level: string): string {
-  const normalized = level.toLowerCase().trim();
+  const normalized = normalizeDifficultyLabel(level);
   if (normalized === "level 1") return "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200";
   if (normalized === "level 2") return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200";
   if (normalized === "level 3") return "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200";
@@ -44,5 +50,5 @@ export function getLabelDisplayName(level: string): string {
     "level 2": "Level 2",
     "level 3": "Level 3",
   };
-  return map[level.toLowerCase().trim()] ?? level;
+  return map[normalizeDifficultyLabel(level)] ?? level;
 }

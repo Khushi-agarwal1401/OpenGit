@@ -8,37 +8,57 @@ import { MetricCard } from "@/components/dashboard/MetricCard";
 import { ProgramPointsChart } from "@/components/dashboard/ProgramPointsChart";
 
 export default function WOCSDashboard() {
+  const { data: overview } = useQuery({
+    queryKey: ["overview", "wocs"],
+    queryFn: () => api.contributions.getOverview("wocs").then((r) => r.data),
+  });
+
   const { data: points } = useQuery({
-    queryKey: ["my-points"],
-    queryFn: () => api.contributions.getPoints().then((r) => r.data),
+    queryKey: ["my-points", "wocs"],
+    queryFn: () => api.contributions.getPoints("wocs").then((r) => r.data),
   });
 
   const { data: assignments } = useQuery({
-    queryKey: ["my-assignments"],
-    queryFn: () => api.contributions.getAssignments().then((r) => r.data),
+    queryKey: ["my-assignments", "wocs"],
+    queryFn: () => api.contributions.getAssignments("wocs").then((r) => r.data),
   });
 
   const { data: prs } = useQuery({
-    queryKey: ["my-prs"],
-    queryFn: () => api.contributions.getPullRequests().then((r) => r.data),
+    queryKey: ["my-prs", "wocs"],
+    queryFn: () => api.contributions.getPullRequests(undefined, "wocs").then((r) => r.data),
   });
 
   const wocsPoints = points?.filter((p) => p.program_slug === "wocs") ?? [];
   const wocsTotal = wocsPoints.reduce((sum, p) => sum + p.total_points, 0);
-  const wocsMerged = prs?.filter((pr) => pr.is_merged).length ?? 0;
+  const wocsMerged =
+    overview?.pull_requests_merged ?? prs?.filter((pr) => pr.is_merged).length ?? 0;
+  const wocsProjectsWorkedOn = overview?.projects_worked_on ?? 0;
 
   return (
     <DashboardLayout>
       <div className="max-w-5xl mx-auto space-y-6">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-purple-500/10 rounded-lg">
-            <Star className="w-5 h-5 text-purple-500" />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-purple-500/10 rounded-lg">
+              <Star className="w-5 h-5 text-purple-500" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold">WOCS Dashboard</h1>
+              <p className="text-sm text-muted-foreground">
+                Winter of Code for Students contributions
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-xl font-bold">WOCS Dashboard</h1>
-            <p className="text-sm text-muted-foreground">
-              Winter of Code for Students contributions
-            </p>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="px-2 py-1 rounded-md bg-green-500/10 text-green-600 dark:text-green-400 font-medium">
+              Level 1: 2 pts
+            </span>
+            <span className="px-2 py-1 rounded-md bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 font-medium">
+              Level 2: 5 pts
+            </span>
+            <span className="px-2 py-1 rounded-md bg-red-500/10 text-red-600 dark:text-red-400 font-medium">
+              Level 3: 11 pts
+            </span>
           </div>
         </div>
 
@@ -60,12 +80,14 @@ export default function WOCSDashboard() {
           <MetricCard
             title="PRs Merged"
             value={wocsMerged}
+            subtitle={`${prs?.length ?? 0} total PRs`}
             icon={GitMerge}
             iconColor="text-purple-400"
           />
           <MetricCard
-            title="Contributions"
-            value={wocsPoints.reduce((s, p) => s + p.contributions, 0)}
+            title="Projects Worked On"
+            value={wocsProjectsWorkedOn}
+            subtitle="WOCS repositories"
             icon={Star}
             iconColor="text-purple-500"
           />

@@ -170,6 +170,7 @@ class IssueAssignment(Base):
     is_current: Mapped[bool] = mapped_column(Boolean, default=True)
     maintainer_github_username: Mapped[str | None] = mapped_column(String(100), nullable=True)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verification_source: Mapped[str | None] = mapped_column(String(30), nullable=True)
 
     issue: Mapped["Issue"] = relationship("Issue", back_populates="assignments")
     user: Mapped["User"] = relationship("User")  # noqa: F821

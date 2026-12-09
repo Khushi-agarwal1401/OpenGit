@@ -24,6 +24,7 @@ from app.models.repository import Repository
 from app.models.user import User
 from app.services import github_service
 from app.services.project_sync_service import sync_program_websites
+from app.services.user_sync_service import reconcile_user_contributions
 from app.services.website_connectors import (
     DiscoveredProject,
     NSOCConnector,
@@ -573,3 +574,86 @@ def test_celery_schedule_has_12_hour_website_sync():
     entry = schedule["sync-official-program-websites"]
     assert entry["task"] == "app.tasks.sync_tasks.sync_official_websites"
     assert entry["schedule"] == 12 * 3600.0
+
+
+@pytest.mark.asyncio
+async def test_reconcile_user_contributions_syncs_nsoc_and_wocs_prs(
+    db: AsyncSession,
+    nsoc_repo: Repository,
+    wocs_repo: Repository,
+    contributor_user: User,
+):
+    from app.core.security import encrypt_token
+    from app.models.pull_request import PullRequest
+    from app.models.user import GithubAccount
+
+    acct = (
+        await db.execute(
+            select(GithubAccount).where(GithubAccount.user_id == contributor_user.id)
+        )
+    ).scalar_one()
+    acct.access_token_encrypted = encrypt_token("ghp_test_token")
+    await db.commit()
+
+    search_prs = [
+        {
+            "id": 1001,
+            "number": 11,
+            "title": "Add NSOC feature",
+            "state": "closed",
+            "repository_url": f"https://api.github.com/repos/{nsoc_repo.full_name}",
+            "html_url": f"https://github.com/{nsoc_repo.full_name}/pull/11",
+            "pull_request": {"merged_at": "2026-11-20T10:00:00Z"},
+            "created_at": "2026-11-19T10:00:00Z",
+        },
+        {
+            "id": 1002,
+            "number": 22,
+            "title": "Fix WOCS bug",
+            "state": "closed",
+            "repository_url": f"https://api.github.com/repos/{wocs_repo.full_name}",
+            "html_url": f"https://github.com/{wocs_repo.full_name}/pull/22",
+            "pull_request": {"merged_at": "2026-11-21T10:00:00Z"},
+            "created_at": "2026-11-20T10:00:00Z",
+        },
+        {
+            "id": 1003,
+            "number": 33,
+            "title": "Unmonitored repo PR",
+            "state": "closed",
+            "repository_url": "https://api.github.com/repos/other/unmonitored",
+            "html_url": "https://github.com/other/unmonitored/pull/33",
+            "pull_request": {"merged_at": "2026-11-22T10:00:00Z"},
+        },
+    ]
+
+    async def fake_get_pr(token, owner, repo, pr_num):
+        return {
+            "id": 1000 + pr_num,
+            "number": pr_num,
+            "title": f"PR {pr_num}",
+            "body": "",
+            "state": "closed",
+            "merged": True,
+            "merged_at": "2026-11-20T10:00:00Z",
+            "html_url": f"https://github.com/{owner}/{repo}/pull/{pr_num}",
+            "user": {"login": acct.github_username},
+        }
+
+    with (
+        patch("app.services.github_service.search_user_pull_requests", AsyncMock(return_value=search_prs)),
+        patch("app.services.github_service.search_user_assigned_issues", AsyncMock(return_value=[])),
+        patch("app.services.github_service.get_pull_request", AsyncMock(side_effect=fake_get_pr)),
+    ):
+        summary = await reconcile_user_contributions(db, contributor_user.id)
+
+    assert summary["prs_synced"] == 2
+    assert summary["prs_merged"] == 2
+    assert summary["projects_matched"] == 2
+
+    prs = (
+        await db.execute(select(PullRequest).where(PullRequest.author_id == contributor_user.id))
+    ).scalars().all()
+    assert len(prs) == 2
+    await db.refresh(contributor_user)
+    assert contributor_user.last_contributions_synced_at is not None

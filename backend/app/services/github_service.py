@@ -496,6 +496,27 @@ async def verify_issue_assignment(
     )
 
 
+async def get_issue_events(
+    access_token: str | None, owner: str, repo: str, issue_number: int
+) -> list[dict]:
+    events: list[dict] = []
+    page = 1
+    async with _make_client(access_token) as client:
+        while page <= 5:
+            batch = await _get(
+                client,
+                f"/repos/{owner}/{repo}/issues/{issue_number}/events",
+                params={"per_page": 100, "page": page},
+            )
+            if not batch:
+                break
+            events.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+    return events
+
+
 async def get_issue_timeline(
     access_token: str, owner: str, repo: str, issue_number: int
 ) -> list[dict]:
@@ -581,10 +602,60 @@ async def post_issue_comment(
         return response.json()
 
 
+async def search_user_pull_requests(
+    access_token: str | None, github_username: str, max_pages: int = 10
+) -> list[dict]:
+    """Search GitHub for all pull requests authored by a user."""
+    items: list[dict] = []
+    page = 1
+    async with _make_client(access_token) as client:
+        while page <= max_pages:
+            data = await _get(
+                client,
+                "/search/issues",
+                params={"q": f"is:pr author:{github_username}", "per_page": 100, "page": page},
+            )
+            batch = data.get("items") or []
+            if not batch:
+                break
+            items.extend(batch)
+            if len(batch) < 100 or len(items) >= int(data.get("total_count") or 0):
+                break
+            page += 1
+    return items
+
+
+async def search_user_assigned_issues(
+    access_token: str | None, github_username: str, max_pages: int = 5
+) -> list[dict]:
+    """Search GitHub for open issues currently assigned to a user."""
+    items: list[dict] = []
+    page = 1
+    async with _make_client(access_token) as client:
+        while page <= max_pages:
+            data = await _get(
+                client,
+                "/search/issues",
+                params={
+                    "q": f"is:issue is:open assignee:{github_username}",
+                    "per_page": 100,
+                    "page": page,
+                },
+            )
+            batch = data.get("items") or []
+            if not batch:
+                break
+            items.extend(batch)
+            if len(batch) < 100 or len(items) >= int(data.get("total_count") or 0):
+                break
+            page += 1
+    return items
+
+
 # ------ Pull Requests ------
 
 async def get_pull_request(
-    access_token: str, owner: str, repo: str, pr_number: int
+    access_token: str | None, owner: str, repo: str, pr_number: int
 ) -> dict:
     async with _make_client(access_token) as client:
         return await _get(client, f"/repos/{owner}/{repo}/pulls/{pr_number}")
@@ -677,4 +748,28 @@ def extract_issue_links_from_text(text: str | None) -> list[tuple[int, str]]:
         if pair not in seen:
             seen.add(pair)
             matches.append(pair)
+    return matches
+
+
+CROSS_REPO_ISSUE_LINK_PATTERN = re.compile(
+    r"\b(fix(?:e[sd])?|close[sd]?|resolve[sd]?)\b\s*:?\s*([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)",
+    re.IGNORECASE,
+)
+
+
+def extract_cross_repo_links(text: str | None) -> list[tuple[str, str, int, str]]:
+    """Parse cross-repo closing keywords such as ``Fixes owner/repo#42``."""
+    if not text:
+        return []
+    matches: list[tuple[str, str, int, str]] = []
+    seen: set[tuple[str, str, int, str]] = set()
+    for match in CROSS_REPO_ISSUE_LINK_PATTERN.finditer(text):
+        keyword = _canonical_keyword(match.group(1))
+        owner = match.group(2)
+        repo_name = match.group(3)
+        issue_num = int(match.group(4))
+        item = (owner, repo_name, issue_num, keyword)
+        if item not in seen:
+            seen.add(item)
+            matches.append(item)
     return matches

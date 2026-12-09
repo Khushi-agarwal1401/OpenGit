@@ -11,11 +11,12 @@ Design invariants:
 - Program year is resolved from the repository mapping, never external input.
 - Historical awards are immutable: changing rules does not alter snapshots.
 """
+import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +33,7 @@ logger = get_logger(__name__)
 
 # Maintainer labels that represent difficulty levels (normalized).
 DIFFICULTY_LEVELS = {"level 1", "level 2", "level 3"}
+_LEVEL_PATTERN = re.compile(r"^level[\s:_-]*([123])$", re.IGNORECASE)
 
 # Manual-review reason codes shared with the ingestion layer.
 REASON_NO_PR_LINK = "no_pr_link"
@@ -39,8 +41,12 @@ REASON_AUTHOR_NOT_CONNECTED = "pr_author_not_registered"
 
 
 def normalize_label(label: str) -> str:
-    """Trim whitespace and lowercase for consistent comparison."""
-    return label.strip().lower()
+    """Trim whitespace, lowercase, and canonicalize compact level variants."""
+    cleaned = label.strip().lower()
+    match = _LEVEL_PATTERN.match(cleaned)
+    if match:
+        return f"level {match.group(1)}"
+    return cleaned
 
 
 def _extract_difficulty_labels(label_names: list[str]) -> set[str]:
@@ -54,13 +60,15 @@ async def resolve_authoritative_difficulty(
     at_time: datetime,
     current_labels: list[str],
     history_synced_at: datetime | None = None,
+    pr_labels: list[str] | None = None,
 ) -> tuple[Optional[str], str]:
     """
     Determine the authoritative difficulty label at a point in time.
 
     The immutable label event log is authoritative because labels can be
-    changed after a PR is merged. Current labels are only a fallback when no
-    event history exists yet.
+    changed after a PR is merged. Current issue labels—and, when the issue
+    never carried a difficulty label, maintainer-applied GitHub PR labels—are
+    used as fallbacks.
 
     Returns ``(difficulty_label_or_None, reason_code)`` where reason_code is
     one of ``ok``, ``no_label``, ``conflicting_labels``, ``ambiguous_history``.
@@ -76,8 +84,11 @@ async def resolve_authoritative_difficulty(
     events = result.scalars().all()
 
     effective: set[str] = set()
+    had_difficulty_event = False
     for event in events:
         normalized = normalize_label(event.label_name)
+        if normalized in DIFFICULTY_LEVELS:
+            had_difficulty_event = True
         if event.event_type == "labeled":
             effective.add(normalized)
         elif event.event_type == "unlabeled":
@@ -86,11 +97,19 @@ async def resolve_authoritative_difficulty(
     history_difficulty = effective.intersection(DIFFICULTY_LEVELS)
 
     if events:
-        if len(history_difficulty) == 0:
-            return None, "no_label"
+        if len(history_difficulty) == 1:
+            return history_difficulty.pop(), "ok"
         if len(history_difficulty) > 1:
             return None, "conflicting_labels"
-        return history_difficulty.pop(), "ok"
+        # Respect explicit removal of a difficulty label before merge.
+        if had_difficulty_event:
+            return None, "no_label"
+        pr_difficulty = _extract_difficulty_labels(pr_labels or [])
+        if len(pr_difficulty) == 1:
+            return pr_difficulty.pop(), "ok"
+        if len(pr_difficulty) > 1:
+            return None, "conflicting_labels"
+        return None, "no_label"
 
     # No event history. If tracking began only after the merge, we cannot
     # reconstruct which labels applied then.
@@ -104,11 +123,17 @@ async def resolve_authoritative_difficulty(
         return None, "ambiguous_history"
 
     current_difficulty = _extract_difficulty_labels(current_labels)
-    if len(current_difficulty) == 0:
-        return None, "no_label"
+    if len(current_difficulty) == 1:
+        return current_difficulty.pop(), "ok"
     if len(current_difficulty) > 1:
         return None, "conflicting_labels"
-    return current_difficulty.pop(), "ok"
+
+    pr_difficulty = _extract_difficulty_labels(pr_labels or [])
+    if len(pr_difficulty) == 1:
+        return pr_difficulty.pop(), "ok"
+    if len(pr_difficulty) > 1:
+        return None, "conflicting_labels"
+    return None, "no_label"
 
 
 async def try_award_points(
@@ -222,6 +247,7 @@ async def try_award_points(
         at_time=pull_request.merged_at,
         current_labels=current_label_names,
         history_synced_at=issue.label_history_synced_at,
+        pr_labels=getattr(pull_request, "labels", None),
     )
 
     if reason != "ok" or difficulty_label is None:
@@ -288,6 +314,25 @@ async def try_award_points(
 
     await db.flush()
     awarded = await db.get(PointAward, inserted_id)
+
+    # Resolve any stale pending label/link review flags for this issue/PR.
+    stale_flags = (
+        await db.execute(
+            select(ManualReviewFlag).where(
+                ManualReviewFlag.status == "pending",
+                or_(
+                    ManualReviewFlag.issue_id == issue.id,
+                    ManualReviewFlag.pull_request_id == pull_request.id,
+                ),
+            )
+        )
+    ).scalars().all()
+    if stale_flags:
+        now = datetime.now(timezone.utc)
+        for flag in stale_flags:
+            flag.status = "resolved"
+            flag.resolved_at = now
+
     logger.info(
         "points_awarded",
         issue_id=str(issue.id),

@@ -556,7 +556,54 @@ def test_normalize_label():
     assert normalize_label("  Level 1  ") == "level 1"
     assert normalize_label("LEVEL 2") == "level 2"
     assert normalize_label("Level 3") == "level 3"
+    assert normalize_label("level1") == "level 1"
+    assert normalize_label("level2") == "level 2"
+    assert normalize_label("level3") == "level 3"
+    assert normalize_label("level-2") == "level 2"
     assert normalize_label("bug") == "bug"
+
+
+async def test_nsoc_compact_labels_and_pr_fallback(
+    db, nsoc_repo, nsoc_year, nsoc_rules, nsoc_program, contributor_user
+):
+    """NSOC issues labeled level1/level2/level3 (and PR-level fallback) award 3/5/10 pts."""
+    from sqlalchemy.orm import selectinload
+
+    # Issue with compact 'level3' label and no space
+    issue1 = await make_issue(
+        db,
+        nsoc_repo,
+        labels=["level3", "nsoc26"],
+        label_events=[("labeled", "level3", NOW)],
+    )
+    pr1 = await make_merged_pr(db, nsoc_repo, contributor_user)
+    await link_issue_to_pr(db, issue1, pr1)
+    issue1_loaded = (
+        await db.execute(select(Issue).options(selectinload(Issue.labels)).where(Issue.id == issue1.id))
+    ).scalar_one()
+    award1 = await try_award_points(db, pr1, issue1_loaded, contributor_user.id)
+    assert award1 is not None
+    assert award1.points_awarded == 10
+    assert award1.difficulty_label == "level 3"
+
+    # Issue without level label, PR carries maintainer label 'level2'
+    issue2 = await make_issue(
+        db,
+        nsoc_repo,
+        labels=["nsoc26"],
+        label_events=[("labeled", "nsoc26", NOW)],
+    )
+    pr2 = await make_merged_pr(db, nsoc_repo, contributor_user)
+    pr2.labels = ["level2", "nsoc26"]
+    await db.flush()
+    await link_issue_to_pr(db, issue2, pr2)
+    issue2_loaded = (
+        await db.execute(select(Issue).options(selectinload(Issue.labels)).where(Issue.id == issue2.id))
+    ).scalar_one()
+    award2 = await try_award_points(db, pr2, issue2_loaded, contributor_user.id)
+    assert award2 is not None
+    assert award2.points_awarded == 5
+    assert award2.difficulty_label == "level 2"
 
 
 # =======================================================
