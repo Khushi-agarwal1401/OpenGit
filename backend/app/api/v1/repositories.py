@@ -168,7 +168,7 @@ async def add_repository(
         repository.is_monitored = True
 
     await db.flush()
-    record_audit(
+    await record_audit(
         db,
         actor_id=current_user.id,
         action="repository.monitor" if existing is None else "repository.remonitor",
@@ -223,7 +223,7 @@ async def update_repository(
     if body.is_monitored is not None:
         repository.is_monitored = body.is_monitored
 
-    record_audit(
+    await record_audit(
         db,
         actor_id=current_user.id,
         action="repository.update",
@@ -263,7 +263,7 @@ async def remove_repository(
             pass
 
     repo.is_monitored = False
-    record_audit(
+    await record_audit(
         db,
         actor_id=current_user.id,
         action="repository.unmonitor",

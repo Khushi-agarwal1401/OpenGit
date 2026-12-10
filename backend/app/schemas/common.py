@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Generic, List, Optional, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 T = TypeVar("T")
 
@@ -73,6 +73,13 @@ class RepositorySchema(BaseModel):
     program_year: Optional[int] = None
 
     model_config = {"from_attributes": True}
+
+    @field_validator("program_year", mode="before")
+    @classmethod
+    def _coerce_program_year(cls, value: Any) -> Any:
+        if hasattr(value, "year"):
+            return value.year
+        return value
 
 
 class ProjectMentorSchema(BaseModel):

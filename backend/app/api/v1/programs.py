@@ -102,7 +102,7 @@ async def update_program(
         program.website_url = body.website_url
     if body.is_active is not None:
         program.is_active = body.is_active
-    record_audit(
+    await record_audit(
         db,
         actor_id=current_user.id,
         action="program.update",
@@ -155,7 +155,7 @@ async def create_program_year(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"{program.slug.upper()} {body.year} already exists",
         )
-    record_audit(
+    await record_audit(
         db,
         actor_id=current_user.id,
         action="program_year.create",
@@ -239,7 +239,7 @@ async def create_scoring_rule(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"A rule for {difficulty} already exists for this program year",
         )
-    record_audit(
+    await record_audit(
         db,
         actor_id=current_user.id,
         action="scoring_rule.create",
@@ -282,7 +282,7 @@ async def update_scoring_rule(
         raise HTTPException(status_code=404, detail="Scoring rule not found")
     before = {"points": rule.points}
     rule.points = body.points
-    record_audit(
+    await record_audit(
         db,
         actor_id=current_user.id,
         action="scoring_rule.update",
@@ -318,7 +318,7 @@ async def delete_scoring_rule(
     if rule is None:
         raise HTTPException(status_code=404, detail="Scoring rule not found")
     await db.delete(rule)
-    record_audit(
+    await record_audit(
         db,
         actor_id=current_user.id,
         action="scoring_rule.delete",
