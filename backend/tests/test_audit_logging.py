@@ -157,12 +157,16 @@ async def test_admin_program_and_repository_changes_record_audit_logs(
             "name": "NSOC",
             "description": None,
             "website_url": None,
+            "rules_url": None,
+            "official_leaderboard_url": None,
             "is_active": True,
         }
         assert logs[0].after_state == {
             "name": "NSOC",
             "description": "Updated NSOC description",
             "website_url": None,
+            "rules_url": None,
+            "official_leaderboard_url": None,
             "is_active": True,
         }
         assert logs[3].before_state == {"points": 3}

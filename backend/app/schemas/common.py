@@ -26,6 +26,14 @@ class ProgramSchema(BaseModel):
     name: str
     description: Optional[str]
     website_url: Optional[str]
+    rules_url: Optional[str] = None
+    official_leaderboard_url: Optional[str] = None
+    rules_metadata: Optional[dict[str, Any]] = None
+    verification_status: str = "verified"
+    created_by_id: Optional[uuid.UUID] = None
+    verified_at: Optional[datetime] = None
+    confirmations_count: int = 0
+    is_enrolled: bool = False
     is_active: bool
 
     model_config = {"from_attributes": True}
@@ -356,6 +364,7 @@ class SetupProgramSchema(BaseModel):
     slug: str
     name: str
     website_url: Optional[str] = None
+    verification_status: str = "verified"
     is_active: bool
 
 
@@ -369,6 +378,7 @@ class SetupStatusSchema(BaseModel):
     program_years: int
     scoring_rules: int
     monitored_repositories: int
+    monitored_by_program: dict[str, int] = {}
     monitored_nsoc_repositories: int
     monitored_wocs_repositories: int
     issues_tracked: int

@@ -32,8 +32,14 @@ from app.models.repository import Repository
 logger = get_logger(__name__)
 
 # Maintainer labels that represent difficulty levels (normalized).
-DIFFICULTY_LEVELS = {"level 1", "level 2", "level 3"}
+DIFFICULTY_LEVELS = {"level 1", "level 2", "level 3", "easy", "medium", "hard"}
 _LEVEL_PATTERN = re.compile(r"^level[\s:_-]*([123])$", re.IGNORECASE)
+_DIFFICULTY_TO_CANONICAL_LEVEL = {
+    "easy": "level 1",
+    "medium": "level 2",
+    "hard": "level 3",
+}
+_CANONICAL_TO_DIFFICULTY_WORD = {v: k for k, v in _DIFFICULTY_TO_CANONICAL_LEVEL.items()}
 
 # Manual-review reason codes shared with the ingestion layer.
 REASON_NO_PR_LINK = "no_pr_link"
@@ -225,10 +231,7 @@ async def try_award_points(
         select(Program).where(Program.id == program_year.program_id)
     )
     program = program_result.scalar_one_or_none()
-    if (
-        program is None
-        or program.slug.lower() not in settings.supported_program_slugs
-    ):
+    if program is None or not program.is_active:
         await _flag_manual_review(
             db, issue_id=issue.id, pr_id=pull_request.id, reason="unsupported_program"
         )
@@ -262,12 +265,19 @@ async def try_award_points(
         return None
 
     rule_result = await db.execute(
-        select(ScoringRule).where(
-            ScoringRule.program_year_id == program_year.id,
-            ScoringRule.difficulty_level == difficulty_label,
-        )
+        select(ScoringRule).where(ScoringRule.program_year_id == program_year.id)
     )
-    scoring_rule = rule_result.scalar_one_or_none()
+    rules_by_level = {
+        normalize_label(r.difficulty_level): r
+        for r in rule_result.scalars().all()
+    }
+    scoring_rule = rules_by_level.get(difficulty_label)
+    if scoring_rule is None:
+        alias = _DIFFICULTY_TO_CANONICAL_LEVEL.get(
+            difficulty_label
+        ) or _CANONICAL_TO_DIFFICULTY_WORD.get(difficulty_label)
+        if alias:
+            scoring_rule = rules_by_level.get(alias)
     if scoring_rule is None:
         await _flag_manual_review(
             db, issue_id=issue.id, pr_id=pull_request.id, reason="no_scoring_rule"
@@ -481,17 +491,22 @@ async def award_points_manually(
     program = (
         await db.execute(select(Program).where(Program.id == program_year.program_id))
     ).scalar_one_or_none()
-    if program is None or program.slug.lower() not in settings.supported_program_slugs:
-        raise ValueError("The repository belongs to an unsupported program.")
+    if program is None or not program.is_active:
+        raise ValueError("The repository belongs to an inactive or missing program.")
 
-    scoring_rule = (
-        await db.execute(
-            select(ScoringRule).where(
-                ScoringRule.program_year_id == program_year.id,
-                ScoringRule.difficulty_level == normalized,
+    all_rules = {
+        normalize_label(r.difficulty_level): r
+        for r in (
+            await db.execute(
+                select(ScoringRule).where(ScoringRule.program_year_id == program_year.id)
             )
-        )
-    ).scalar_one_or_none()
+        ).scalars().all()
+    }
+    scoring_rule = all_rules.get(normalized) or all_rules.get(
+        _DIFFICULTY_TO_CANONICAL_LEVEL.get(normalized, "")
+    ) or all_rules.get(
+        _CANONICAL_TO_DIFFICULTY_WORD.get(normalized, "")
+    )
     if scoring_rule is None:
         raise ValueError("No scoring rule exists for that label in this program year.")
 

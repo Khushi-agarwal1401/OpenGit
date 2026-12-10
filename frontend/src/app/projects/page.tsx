@@ -10,6 +10,7 @@ import {
   FolderGit2,
   GitBranch,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { api, type Project, type SyncRun } from "@/lib/api";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
+import { AddProgramModal } from "@/components/programs/AddProgramModal";
 import { formatDate, formatRelativeDate, cn } from "@/lib/utils";
 
 const VERIFICATION_LABELS: Record<
@@ -62,13 +64,14 @@ const VERIFICATION_LABELS: Record<
 };
 
 export default function ProjectsPage() {
-  const [programSlug, setProgramSlug] = useState<"" | "nsoc" | "wocs">("");
+  const [programSlug, setProgramSlug] = useState<string>("");
   const [search, setSearch] = useState("");
   const [technology, setTechnology] = useState("");
   const [verificationStatus, setVerificationStatus] = useState("");
   const [includeInactive, setIncludeInactive] = useState(false);
   const [page, setPage] = useState(1);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
 
   const searchId = useId();
   const techId = useId();
@@ -79,6 +82,11 @@ export default function ProjectsPage() {
   const { data: profile } = useQuery({
     queryKey: ["me"],
     queryFn: () => api.auth.getMe().then((r) => r.data),
+  });
+
+  const { data: programs } = useQuery({
+    queryKey: ["programs"],
+    queryFn: () => api.programs.list().then((r) => r.data),
   });
 
   const { data: directory, isLoading } = useQuery({
@@ -168,7 +176,7 @@ export default function ProjectsPage() {
             <div>
               <h1 className="text-xl font-bold">Official Projects Directory</h1>
               <p className="text-sm text-muted-foreground">
-                Automatically discovered from NSOC and WOCS official websites and verified via GitHub
+                Automatically discovered from program websites and verified via GitHub
               </p>
               <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5" aria-hidden="true" />
@@ -180,25 +188,36 @@ export default function ProjectsPage() {
             </div>
           </div>
 
-          {profile?.is_admin && (
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => triggerSync()}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md text-sm font-medium hover:bg-primary/90 disabled:opacity-50 transition-colors shrink-0"
+              onClick={() => setAddModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-border rounded-md text-sm font-medium hover:bg-muted transition-colors"
             >
-              {isSyncing ? (
-                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <RefreshCw className="w-4 h-4" aria-hidden="true" />
-              )}
-              {isSyncing
-                ? "Synchronizing…"
-                : programSlug
-                ? `Sync ${programSlug.toUpperCase()} Now`
-                : "Sync Now"}
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Add My Program
             </button>
-          )}
+
+            {profile?.is_admin && (
+              <button
+                type="button"
+                onClick={() => triggerSync()}
+                disabled={isSyncing}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-md text-sm font-medium hover:bg-primary/90 disabled:opacity-50 transition-colors shrink-0"
+              >
+                {isSyncing ? (
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                )}
+                {isSyncing
+                  ? "Synchronizing…"
+                  : programSlug
+                  ? `Sync ${programSlug.toUpperCase()} Now`
+                  : "Sync Now"}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Sync Errors */}
@@ -272,15 +291,18 @@ export default function ProjectsPage() {
         {/* Filters */}
         <search className="bg-card border border-border rounded-lg p-4 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { value: "", label: "All Programs" },
-                { value: "nsoc", label: "NSOC" },
-                { value: "wocs", label: "WOCS" },
-              ] as const
-            ).map((opt) => (
+            {[
+              { value: "", label: "All Programs" },
+              ...(programs ?? []).map((p) => ({
+                value: p.slug,
+                label:
+                  p.verification_status === "unverified"
+                    ? `${p.name} (Unverified)`
+                    : p.name,
+              })),
+            ].map((opt) => (
               <button
-                key={opt.label}
+                key={opt.value || "all"}
                 type="button"
                 aria-pressed={programSlug === opt.value}
                 onClick={() => {
@@ -449,6 +471,12 @@ export default function ProjectsPage() {
           </nav>
         )}
       </div>
+
+      <AddProgramModal
+        open={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        initialTab="add"
+      />
     </DashboardLayout>
   );
 }

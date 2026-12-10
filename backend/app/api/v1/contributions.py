@@ -302,6 +302,40 @@ async def get_my_overview(
         slug: int(count) for slug, count in repo_rows
     }
 
+    active_programs = (
+        await db.execute(
+            select(Program)
+            .where(Program.is_active.is_(True))
+            .order_by(Program.name.asc())
+        )
+    ).scalars().all()
+    points_by_slug: dict[str, int] = {}
+    for p in points_summary:
+        slug_key = p["program_slug"]
+        points_by_slug[slug_key] = points_by_slug.get(slug_key, 0) + int(p["total_points"])
+
+    programs_breakdown = []
+    for prog in active_programs:
+        if program_slug and prog.slug.lower() != program_slug.lower():
+            continue
+        prog_prs = [pr for pr in all_prs if pr.program_slug == prog.slug]
+        prog_merged = sum(1 for pr in merged_prs if pr.program_slug == prog.slug)
+        prog_repos = {pr.repository_id for pr in prog_prs}
+        programs_breakdown.append(
+            {
+                "id": str(prog.id),
+                "slug": prog.slug,
+                "name": prog.name,
+                "verification_status": prog.verification_status,
+                "official_leaderboard_url": prog.official_leaderboard_url,
+                "monitored_repositories": monitored_repositories.get(prog.slug, 0),
+                "projects_worked_on": len(prog_repos),
+                "pull_requests_opened": len(prog_prs),
+                "pull_requests_merged": prog_merged,
+                "total_points": points_by_slug.get(prog.slug, 0),
+            }
+        )
+
     unassigned_query = (
         select(func.count(Issue.id))
         .join(Repository, Repository.id == Issue.repository_id)
@@ -329,6 +363,7 @@ async def get_my_overview(
         "wocs_projects_worked_on": len(wocs_repos),
         "total_points": total_points,
         "points_by_program": points_summary,
+        "programs_breakdown": programs_breakdown,
         "monitored_repositories": monitored_repositories,
         "monitored_nsoc_repositories": monitored_repositories.get("nsoc", 0),
         "monitored_wocs_repositories": monitored_repositories.get("wocs", 0),

@@ -54,8 +54,11 @@ class ProjectDetailResponse(ProjectSchema):
     source_records: List[ProjectSourceRecordSchema] = []
 
 
+SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,48}[a-z0-9]?$"
+
+
 class SyncTriggerRequest(BaseModel):
-    program_slug: Optional[str] = Field(None, pattern="^(nsoc|wocs)$")
+    program_slug: Optional[str] = Field(None, pattern=SLUG_PATTERN)
     enqueue_issue_sync: bool = True
 
 
@@ -117,7 +120,7 @@ def _serialize_project(project: Project) -> dict:
 
 @router.get("", response_model=ProjectDirectoryResponse)
 async def list_projects(
-    program_slug: Optional[str] = Query(None, pattern="^(nsoc|wocs)$"),
+    program_slug: Optional[str] = Query(None, pattern=SLUG_PATTERN),
     program_year: Optional[int] = Query(None, ge=2000, le=2100),
     technology: Optional[str] = None,
     verification_status: Optional[str] = None,
@@ -196,7 +199,7 @@ async def list_projects(
 
 @router.get("/sync-runs", response_model=List[SyncRunSchema])
 async def list_sync_runs(
-    program_slug: Optional[str] = Query(None, pattern="^(nsoc|wocs)$"),
+    program_slug: Optional[str] = Query(None, pattern=SLUG_PATTERN),
     limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
@@ -215,12 +218,18 @@ async def trigger_sync_now(
     db: AsyncSession = Depends(get_db),
     current_admin: User = Depends(get_current_admin),
 ):
-    """Administrator-triggered Sync Now for official NSOC and WOCS project directories."""
-    slugs = [body.program_slug] if (body and body.program_slug) else None
+    """Administrator-triggered Sync Now for official and student-added program directories."""
+    slugs = [body.program_slug.lower()] if (body and body.program_slug) else None
     if slugs:
         for slug in slugs:
-            if slug.lower() not in settings.supported_program_slugs:
-                raise HTTPException(status_code=400, detail=f"Unsupported program: {slug}")
+            if slug not in settings.supported_program_slugs:
+                exists = (
+                    await db.execute(
+                        select(Program.id).where(func.lower(Program.slug) == slug)
+                    )
+                ).first()
+                if exists is None:
+                    raise HTTPException(status_code=404, detail=f"Program not found: {slug}")
 
     runs = await sync_program_websites(
         db,

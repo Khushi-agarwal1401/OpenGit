@@ -65,17 +65,17 @@ async def get_setup_status(db: AsyncSession = Depends(get_db)):
         missing_steps.append("Configure GEMINI_API_KEY to enable AI issue analysis.")
     if not token_storage:
         missing_steps.append("Configure ENCRYPTION_KEY to store GitHub tokens securely.")
-    if len(programs) < 2:
+    if not programs:
         missing_steps.append(
-            "Seed the NSOC and WOCS programs (python -m app.db.seed)."
+            "Add or seed programs (NSOC, WOCS, or add your own program)."
         )
     if int(program_years or 0) == 0:
-        missing_steps.append("Create a program year for NSOC and/or WOCS.")
+        missing_steps.append("Create a program year for at least one program.")
     if int(scoring_rules or 0) == 0:
         missing_steps.append("Add scoring rules for each program year.")
     if monitored_total == 0:
         missing_steps.append(
-            "Run website project discovery sync (Sync Now on the Projects page) to discover and verify NSOC/WOCS repositories."
+            "Run website project discovery sync (Sync Now on the Projects page) or add a program to discover and verify repositories."
         )
 
     return {
@@ -90,6 +90,7 @@ async def get_setup_status(db: AsyncSession = Depends(get_db)):
                 "slug": p.slug,
                 "name": p.name,
                 "website_url": p.website_url,
+                "verification_status": p.verification_status,
                 "is_active": p.is_active,
             }
             for p in programs
@@ -97,6 +98,7 @@ async def get_setup_status(db: AsyncSession = Depends(get_db)):
         "program_years": int(program_years or 0),
         "scoring_rules": int(scoring_rules or 0),
         "monitored_repositories": monitored_total,
+        "monitored_by_program": by_slug,
         "monitored_nsoc_repositories": by_slug.get("nsoc", 0),
         "monitored_wocs_repositories": by_slug.get("wocs", 0),
         "issues_tracked": int(issues_tracked or 0),

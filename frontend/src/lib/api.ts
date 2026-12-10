@@ -70,7 +70,60 @@ export interface Program {
   name: string;
   description: string | null;
   website_url: string | null;
+  rules_url?: string | null;
+  official_leaderboard_url?: string | null;
+  rules_metadata?: {
+    dates_or_phases?: string[];
+    limits?: string[];
+    rules_hash?: string | null;
+  } | null;
+  verification_status?: "verified" | "unverified" | "rejected" | string;
+  created_by_id?: string | null;
+  verified_at?: string | null;
+  confirmations_count?: number;
+  is_enrolled?: boolean;
   is_active: boolean;
+}
+
+export interface ProgramRuleInput {
+  difficulty_level: string;
+  points: number;
+}
+
+export interface ProgramPreviewProject {
+  name: string;
+  description: string | null;
+  technologies: string[];
+  admin_name: string | null;
+  admin_github: string | null;
+  project_page_url: string | null;
+  github_url: string | null;
+  verified: boolean;
+  verification_status: string;
+  verification_error: string | null;
+  has_level_labels: boolean;
+  matched_level_labels: string[];
+  verification?: Record<string, unknown>;
+}
+
+export interface ProgramPreviewResponse {
+  already_exists: boolean;
+  existing_program: Program | null;
+  suggested_slug: string;
+  normalized_website_url: string | null;
+  discovered_rules_url: string | null;
+  official_leaderboard_url: string | null;
+  found_projects_count: number;
+  verified_repos_count: number;
+  level_labels_found_count: number;
+  extracted_rules: ProgramRuleInput[];
+  dates_or_phases?: string[];
+  limits?: string[];
+  rules_hash?: string | null;
+  discovered_projects: ProgramPreviewProject[];
+  warnings: string[];
+  needs_manual_fallback: boolean;
+  summary_message: string;
 }
 
 export interface ProgramYear {
@@ -233,6 +286,19 @@ export interface LeaderboardEntry {
   contributions: number;
 }
 
+export interface ProgramBreakdown {
+  id: string;
+  slug: string;
+  name: string;
+  verification_status: string;
+  official_leaderboard_url: string | null;
+  monitored_repositories: number;
+  projects_worked_on: number;
+  pull_requests_opened: number;
+  pull_requests_merged: number;
+  total_points: number;
+}
+
 export interface ContributionOverview {
   assigned_issues: number;
   pull_requests_opened: number;
@@ -244,6 +310,7 @@ export interface ContributionOverview {
   wocs_projects_worked_on?: number;
   total_points: number;
   points_by_program: PointsSummary[];
+  programs_breakdown?: ProgramBreakdown[];
   monitored_repositories?: Record<string, number>;
   monitored_nsoc_repositories?: number;
   monitored_wocs_repositories?: number;
@@ -336,6 +403,7 @@ export interface SetupProgram {
   slug: string;
   name: string;
   website_url: string | null;
+  verification_status?: string;
   is_active: boolean;
 }
 
@@ -349,6 +417,7 @@ export interface SetupStatus {
   program_years: number;
   scoring_rules: number;
   monitored_repositories: number;
+  monitored_by_program?: Record<string, number>;
   monitored_nsoc_repositories: number;
   monitored_wocs_repositories: number;
   issues_tracked: number;
@@ -388,7 +457,42 @@ export const api = {
   },
 
   programs: {
-    list: (): Promise<AxiosResponse<Program[]>> => client.get("/programs"),
+    list: (include_inactive?: boolean): Promise<AxiosResponse<Program[]>> =>
+      client.get("/programs", { params: include_inactive ? { include_inactive: true } : {} }),
+    listEnrollments: (): Promise<AxiosResponse<Program[]>> =>
+      client.get("/programs/enrollments"),
+    preview: (data: {
+      name: string;
+      website_url?: string;
+      rules_url?: string;
+      official_leaderboard_url?: string;
+      manual_repo_urls?: string[];
+      manual_rules_text?: string;
+    }): Promise<AxiosResponse<ProgramPreviewResponse>> =>
+      client.post("/programs/preview", data),
+    create: (data: {
+      name: string;
+      slug?: string;
+      description?: string;
+      website_url?: string;
+      rules_url?: string;
+      official_leaderboard_url?: string;
+      year?: number;
+      rules?: ProgramRuleInput[];
+      dates_or_phases?: string[];
+      limits?: string[];
+      rules_hash?: string | null;
+      discovered_projects?: ProgramPreviewProject[];
+      manual_repo_urls?: string[];
+    }): Promise<AxiosResponse<Program>> => client.post("/programs", data),
+    enroll: (programId: string, confirm = false): Promise<AxiosResponse<Program>> =>
+      client.post(`/programs/${programId}/enroll`, null, { params: confirm ? { confirm: true } : {} }),
+    unenroll: (programId: string): Promise<AxiosResponse> =>
+      client.delete(`/programs/${programId}/enroll`),
+    confirm: (programId: string): Promise<AxiosResponse<Program>> =>
+      client.post(`/programs/${programId}/confirm`),
+    approve: (programId: string, approve = true): Promise<AxiosResponse<Program>> =>
+      client.post(`/programs/${programId}/approve`, { approve }),
     get: (id: string): Promise<AxiosResponse<Program>> => client.get(`/programs/${id}`),
     getYears: (programId: string): Promise<AxiosResponse<ProgramYear[]>> =>
       client.get(`/programs/${programId}/years`),
@@ -506,7 +610,7 @@ export const api = {
     listSyncRuns: (program_slug?: string): Promise<AxiosResponse<SyncRun[]>> =>
       client.get("/projects/sync-runs", { params: program_slug ? { program_slug } : {} }),
     syncNow: (data?: {
-      program_slug?: "nsoc" | "wocs";
+      program_slug?: string;
       enqueue_issue_sync?: boolean;
     }): Promise<AxiosResponse<SyncRun[]>> => client.post("/projects/sync", data ?? {}),
     resolveRepoChange: (

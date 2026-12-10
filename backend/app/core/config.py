@@ -82,9 +82,10 @@ class Settings(BaseSettings):
     CELERY_BROKER_URL: str = "redis://localhost:6379/1"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/2"
 
-    # Supported programs — slug based so future programs can be added without
-    # changing scoring code. Only these slugs may be configured in v1.
+    # Supported programs — initial built-in slugs; additional programs can be added
+    # dynamically by admins or students in the database.
     SUPPORTED_PROGRAM_SLUGS: str = "nsoc,wocs"
+    MAX_STUDENT_PROGRAMS_PER_DAY: int = 5
 
     # Comma-separated GitHub usernames that receive the admin role on login.
     # This is the bootstrap path for the first administrator.

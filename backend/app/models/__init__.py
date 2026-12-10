@@ -1,6 +1,6 @@
 """SQLAlchemy ORM models — imported here so Alembic can discover them."""
 from app.models.user import User, GithubAccount
-from app.models.program import Program, ProgramYear, ScoringRule
+from app.models.program import Program, ProgramYear, ScoringRule, UserProgramEnrollment
 from app.models.repository import Repository
 from app.models.issue import Issue, IssueLabel, IssueLabelEvent, IssueAssignment
 from app.models.pull_request import PullRequest, IssuePullRequest
@@ -21,6 +21,7 @@ __all__ = [
     "Program",
     "ProgramYear",
     "ScoringRule",
+    "UserProgramEnrollment",
     "Repository",
     "Project",
     "ProjectSourceRecord",

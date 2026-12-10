@@ -5,11 +5,24 @@ import type { PointsSummary } from "@/lib/api";
 
 interface Props {
   data: PointsSummary[];
-  programSlug: "nsoc" | "wocs";
+  programSlug: string;
 }
 
-const NSOC_COLOR = "#3b82f6";
-const WOCS_COLOR = "#8b5cf6";
+const PROGRAM_COLORS: Record<string, string> = {
+  nsoc: "#3b82f6",
+  wocs: "#8b5cf6",
+};
+const FALLBACK_COLORS = ["#10b981", "#f59e0b", "#ec4899", "#06b6d4", "#6366f1"];
+
+function getProgramColor(slug: string): string {
+  const key = slug.toLowerCase();
+  if (PROGRAM_COLORS[key]) return PROGRAM_COLORS[key];
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return FALLBACK_COLORS[hash % FALLBACK_COLORS.length];
+}
 
 export function ProgramPointsChart({ data, programSlug }: Props) {
   const programData = data.filter((d) => d.program_slug === programSlug);
@@ -22,7 +35,7 @@ export function ProgramPointsChart({ data, programSlug }: Props) {
     );
   }
 
-  const color = programSlug === "nsoc" ? NSOC_COLOR : WOCS_COLOR;
+  const color = getProgramColor(programSlug);
 
   return (
     <ResponsiveContainer width="100%" height={160}>

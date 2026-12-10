@@ -1,16 +1,19 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Settings,
   Github,
   AlertCircle,
   CheckCircle2,
-  ExternalLink,
+  Plus,
   Server,
+  ShieldCheck,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
+import { AddProgramModal } from "@/components/programs/AddProgramModal";
 
 function StatusRow({
   label,
@@ -41,6 +44,9 @@ function StatusRow({
 }
 
 export default function SettingsPage() {
+  const [modalOpen, setModalOpen] = useState(false);
+  const queryClient = useQueryClient();
+
   const { data: profile } = useQuery({
     queryKey: ["me"],
     queryFn: () => api.auth.getMe().then((r) => r.data),
@@ -54,6 +60,16 @@ export default function SettingsPage() {
   const { data: setup } = useQuery({
     queryKey: ["setup-status"],
     queryFn: () => api.setup.getStatus().then((r) => r.data),
+  });
+
+  const approveMutation = useMutation({
+    mutationFn: ({ id, approve }: { id: string; approve: boolean }) =>
+      api.programs.approve(id, approve),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["programs"] });
+      queryClient.invalidateQueries({ queryKey: ["setup-status"] });
+      queryClient.invalidateQueries({ queryKey: ["leaderboard-years"] });
+    },
   });
 
   return (
@@ -119,16 +135,14 @@ export default function SettingsPage() {
                 ok={setup.scoring_rules > 0}
                 detail={`${setup.scoring_rules}`}
               />
-              <StatusRow
-                label="NSOC repositories"
-                ok={setup.monitored_nsoc_repositories > 0}
-                detail={`${setup.monitored_nsoc_repositories}`}
-              />
-              <StatusRow
-                label="WOCS repositories"
-                ok={setup.monitored_wocs_repositories > 0}
-                detail={`${setup.monitored_wocs_repositories}`}
-              />
+              {Object.entries(setup.monitored_by_program ?? {}).map(([slug, count]) => (
+                <StatusRow
+                  key={slug}
+                  label={`${slug.toUpperCase()} repositories`}
+                  ok={count > 0}
+                  detail={`${count}`}
+                />
+              ))}
               <StatusRow
                 label="Issues tracked"
                 ok={setup.issues_tracked > 0}
@@ -152,24 +166,55 @@ export default function SettingsPage() {
 
         {/* Program Status */}
         <section className="bg-card border border-border rounded-lg p-5">
-          <h2 className="font-semibold mb-3">Program Status</h2>
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="font-semibold">Programs &amp; Verification</h2>
+            <button
+              type="button"
+              onClick={() => setModalOpen(true)}
+              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add / Join Program
+            </button>
+          </div>
           {programs && programs.length > 0 ? (
-            <div className="space-y-2">
+            <div className="divide-y divide-border">
               {programs.map((p) => (
                 <div
                   key={p.id}
-                  className="flex items-center justify-between text-sm py-1"
+                  className="flex items-center justify-between gap-3 text-sm py-2.5"
                 >
-                  <span className="font-medium">{p.name}</span>
-                  <span
-                    className={
-                      p.is_active
-                        ? "text-green-500"
-                        : "text-muted-foreground"
-                    }
-                  >
-                    {p.is_active ? "Active" : "Inactive"}
-                  </span>
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{p.name}</p>
+                    <p className="text-xs text-muted-foreground truncate">
+                      /{p.slug}
+                      {p.website_url ? ` · ${p.website_url}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {p.verification_status === "unverified" ? (
+                      <>
+                        <span className="px-2 py-0.5 text-xs rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                          Unverified
+                        </span>
+                        {profile?.is_admin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              approveMutation.mutate({ id: p.id, approve: true })
+                            }
+                            className="px-2.5 py-1 text-xs bg-emerald-600 text-white rounded-md hover:bg-emerald-700"
+                          >
+                            Approve
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-xs text-green-500">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Verified
+                      </span>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -185,12 +230,17 @@ export default function SettingsPage() {
               Admin access
             </p>
             <p className="text-sm text-muted-foreground">
-              You have admin access. Configure program years, scoring rules, and repositories 
-              via the API. See the README for setup instructions.
+              You have admin access. You can approve student-added programs in one click above or add/manage program years, scoring rules, and repositories.
             </p>
           </section>
         )}
       </div>
+
+      <AddProgramModal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        initialTab="add"
+      />
     </DashboardLayout>
   );
 }

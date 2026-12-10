@@ -8,8 +8,10 @@ exponential backoff, and falls back to Playwright only for JS-rendered pages.
 import asyncio
 import hashlib
 import importlib
+import ipaddress
 import json
 import re
+import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -44,6 +46,83 @@ class ConnectorError(RuntimeError):
 
 class RobotsDisallowedError(ConnectorError):
     """Raised when robots.txt disallows scraping a target path."""
+
+
+class UnsafeUrlError(ConnectorError):
+    """Raised when a URL points to a private, local, or disallowed network target."""
+
+
+_BLOCKED_HOSTNAMES = {
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata.google.internal",
+    "metadata",
+}
+
+
+def _is_ip_public(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return False
+    return True
+
+
+def validate_public_http_url(url: str | None, *, resolve_dns: bool = True) -> str:
+    """Ensure a URL is a public http/https endpoint and not an internal/private SSRF target."""
+    if not url or not isinstance(url, str):
+        raise UnsafeUrlError("A valid public http or https URL is required.")
+    raw = url.strip()
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise UnsafeUrlError("Only http and https URLs are allowed.")
+    if parsed.username or parsed.password:
+        raise UnsafeUrlError("URLs containing embedded credentials are not allowed.")
+
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise UnsafeUrlError("URL must include a hostname.")
+    if host in _BLOCKED_HOSTNAMES or host.endswith((".local", ".internal", ".localhost")):
+        raise UnsafeUrlError(f"Access to internal host '{host}' is not allowed.")
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if not _is_ip_public(ip_obj):
+            raise UnsafeUrlError("Private, loopback, or link-local IP addresses are not allowed.")
+        return raw
+
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+            for info in infos:
+                sockaddr = info[4]
+                if not sockaddr:
+                    continue
+                ip_str = sockaddr[0].split("%")[0]
+                try:
+                    resolved_ip = ipaddress.ip_address(ip_str)
+                except ValueError:
+                    continue
+                if not _is_ip_public(resolved_ip):
+                    raise UnsafeUrlError(
+                        f"Host '{host}' resolves to a private or internal address."
+                    )
+        except OSError:
+            # DNS may be unavailable in offline/mocked tests; literal private targets are already blocked.
+            pass
+
+    return raw
 
 
 class _TransientHTTPError(Exception):
@@ -159,7 +238,11 @@ def _make_http_client() -> httpx.AsyncClient:
 async def _http_get(
     client: httpx.AsyncClient, url: str, params: dict[str, Any] | None = None
 ) -> httpx.Response:
+    validate_public_http_url(url)
     response = await client.get(url, params=params)
+    # Re-validate final URL after any redirects to prevent open-redirect SSRF.
+    if response.url is not None:
+        validate_public_http_url(str(response.url))
     if response.status_code == 429 or response.status_code >= 500:
         raise _TransientHTTPError(f"HTTP {response.status_code} for {url}")
     response.raise_for_status()
@@ -348,6 +431,7 @@ def _extract_github_url_from_html(html: str) -> str | None:
 
 async def _render_page_with_playwright(url: str, wait_selector: str | None = None) -> str:
     """Render a JS-driven page with Playwright only when static/API extraction is insufficient."""
+    validate_public_http_url(url)
     async_playwright = _load_async_playwright()
 
     async with async_playwright() as p:
@@ -881,12 +965,252 @@ class WOCSConnector:
         return urls
 
 
+class GenericWebsiteConnector:
+    """Best-effort connector for arbitrary public open-source program project pages."""
+
+    def __init__(
+        self,
+        program_slug: str,
+        source_url: str,
+        *,
+        max_pages: int = 15,
+    ) -> None:
+        self.program_slug = program_slug.strip().lower()
+        self.source_url = validate_public_http_url(source_url)
+        self.max_pages = max_pages
+
+    async def fetch_projects(self) -> list[DiscoveredProject]:
+        robots_cache: dict[str, RobotFileParser | None] = {}
+        async with _make_http_client() as client:
+            if not await check_robots_allowed(client, self.source_url, robots_cache):
+                raise RobotsDisallowedError(
+                    f"robots.txt disallows accessing {self.source_url}"
+                )
+
+            collected_at = datetime.now(timezone.utc)
+            all_projects: list[DiscoveredProject] = []
+            seen_keys: set[str] = set()
+            seen_repos: set[str] = set()
+            visited_urls: set[str] = set()
+            urls_to_visit: list[str] = [self.source_url]
+
+            while urls_to_visit and len(visited_urls) < self.max_pages:
+                current_url = urls_to_visit.pop(0)
+                validate_public_http_url(current_url)
+                norm_url = normalize_project_url(current_url) or current_url
+                if norm_url in visited_urls:
+                    continue
+                if not await check_robots_allowed(client, current_url, robots_cache):
+                    continue
+                visited_urls.add(norm_url)
+
+                if len(visited_urls) > 1:
+                    await _polite_delay()
+
+                resp = await _http_get(client, current_url)
+                html = resp.text
+
+                page_projects = self._extract_projects_from_html(
+                    html, current_url, collected_at
+                )
+                for proj in page_projects:
+                    repo_key = (proj.github_url or "").lower()
+                    if repo_key and repo_key in seen_repos:
+                        continue
+                    if proj.dedup_key not in seen_keys:
+                        seen_keys.add(proj.dedup_key)
+                        if repo_key:
+                            seen_repos.add(repo_key)
+                        all_projects.append(proj)
+
+                for next_url in self._find_candidate_links(html, current_url):
+                    norm_next = normalize_project_url(next_url) or next_url
+                    if norm_next not in visited_urls and next_url not in urls_to_visit:
+                        urls_to_visit.append(next_url)
+
+            if not all_projects:
+                try:
+                    rendered_html = await _render_page_with_playwright(
+                        self.source_url, wait_selector='a[href*="github.com"]'
+                    )
+                    for proj in self._extract_projects_from_html(
+                        rendered_html, self.source_url, collected_at
+                    ):
+                        repo_key = (proj.github_url or "").lower()
+                        if repo_key and repo_key in seen_repos:
+                            continue
+                        if proj.dedup_key not in seen_keys:
+                            seen_keys.add(proj.dedup_key)
+                            if repo_key:
+                                seen_repos.add(repo_key)
+                            all_projects.append(proj)
+                except ConnectorError:
+                    # Playwright may be absent in lightweight environments; return static findings.
+                    pass
+
+            for proj in all_projects:
+                if not proj.github_url:
+                    await _enrich_from_detail_page(client, proj, robots_cache)
+
+            logger.info(
+                "generic_program_discovered",
+                program=self.program_slug,
+                count=len(all_projects),
+            )
+            return all_projects
+
+    def _extract_projects_from_html(
+        self, html: str, page_url: str, collected_at: datetime
+    ) -> list[DiscoveredProject]:
+        # 1. Try embedded Next.js RSC project arrays first (structured data)
+        rsc_projects = self._extract_from_rsc(html, page_url, collected_at)
+        if rsc_projects:
+            return rsc_projects
+
+        # 2. Extract structured cards or GitHub repo links from HTML
+        doc = _parse_html_tree(html)
+        results: list[DiscoveredProject] = []
+        seen_repos: set[str] = set()
+
+        for anchor in doc.find_all(tags={"a"}):
+            href = anchor.attrs.get("href", "")
+            github_url = normalize_github_repo_url(href)
+            if not github_url:
+                continue
+            repo_key = github_url.lower()
+            if repo_key in seen_repos:
+                continue
+            seen_repos.add(repo_key)
+
+            card = anchor.parent
+            for _ in range(5):
+                if card is None:
+                    break
+                if card.find_all(tags={"h1", "h2", "h3", "h4"}):
+                    break
+                card = card.parent
+
+            name = ""
+            description = None
+            tags: list[str] = []
+            if card is not None and card is not doc:
+                headings = card.find_all(tags={"h2", "h3", "h4", "h1"})
+                if headings:
+                    name = headings[0].text_content().strip()
+                paragraphs = [
+                    p.text_content().strip()
+                    for p in card.find_all(tags={"p"})
+                    if p.text_content().strip()
+                ]
+                description = max(paragraphs, key=len) if paragraphs else None
+                tags = [
+                    el.text_content().strip()
+                    for el in card.find_all(tags={"span"})
+                    if 1 <= len(el.text_content().strip()) <= 30
+                    and el.text_content().strip() != name
+                ][:8]
+
+            if not name:
+                link_text = anchor.text_content().strip()
+                if link_text and link_text.lower() not in {"github", "repo", "repository", "view", "code", "source"}:
+                    name = link_text
+                else:
+                    # Derive display name from owner/repo
+                    name = github_url.rstrip("/").split("/")[-1]
+
+            results.append(
+                DiscoveredProject(
+                    program_slug=self.program_slug,
+                    external_id=None,
+                    name=name[:200],
+                    description=description,
+                    technologies=tags,
+                    project_page_url=f"{self.source_url.rstrip('/')}#{re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-') or 'repo'}",
+                    source_url=self.source_url,
+                    github_url=github_url,
+                    collected_at=collected_at,
+                    raw_payload={"name": name, "github_url": github_url, "page_url": page_url},
+                )
+            )
+
+        # 3. Text-only fallback for GitHub URLs not wrapped in <a> tags
+        if not results:
+            for m in GITHUB_REPO_IN_TEXT_RE.finditer(html):
+                github_url = normalize_github_repo_url(m.group(0))
+                if not github_url or github_url.lower() in seen_repos:
+                    continue
+                seen_repos.add(github_url.lower())
+                repo_name = github_url.rstrip("/").split("/")[-1]
+                results.append(
+                    DiscoveredProject(
+                        program_slug=self.program_slug,
+                        external_id=None,
+                        name=repo_name,
+                        project_page_url=f"{self.source_url.rstrip('/')}#{repo_name.lower()}",
+                        source_url=self.source_url,
+                        github_url=github_url,
+                        collected_at=collected_at,
+                        raw_payload={"name": repo_name, "github_url": github_url},
+                    )
+                )
+
+        return results
+
+    def _extract_from_rsc(
+        self, html: str, page_url: str, collected_at: datetime
+    ) -> list[DiscoveredProject]:
+        decoded = _decode_nextjs_rsc_payload(html)
+        if not decoded:
+            return []
+        wocs_helper = WOCSConnector(source_url=self.source_url)
+        projects: list[DiscoveredProject] = []
+        for match in re.finditer(r'\{"projects"\s*:\s*\[', decoded):
+            obj = _extract_balanced_json_object(decoded, match.start())
+            if not obj or not isinstance(obj.get("projects"), list):
+                continue
+            for item in obj["projects"]:
+                if not isinstance(item, dict):
+                    continue
+                mapped = wocs_helper._map_wocs_item(item, page_url, collected_at)
+                if mapped:
+                    mapped.program_slug = self.program_slug
+                    projects.append(mapped)
+        return projects
+
+    def _find_candidate_links(self, html: str, base_url: str) -> list[str]:
+        doc = _parse_html_tree(html)
+        urls: list[str] = []
+        base_host = urlparse(base_url).netloc.lower()
+        for a in doc.find_all(tags={"a"}):
+            href = (a.attrs.get("href") or "").strip()
+            if not href:
+                continue
+            rel = (a.attrs.get("rel") or "").lower().split()
+            text = a.text_content().strip().lower()
+            is_pagination = "next" in rel or bool(re.search(r"[?&]page=\d+", href))
+            is_projects_nav = (
+                "/project" in href.lower()
+                and urlparse(urljoin(base_url, href)).path.rstrip("/")
+                != urlparse(base_url).path.rstrip("/")
+            ) or text in {"projects", "all projects", "view projects", "explore projects"}
+            if is_pagination or is_projects_nav:
+                full = urljoin(base_url, href)
+                parsed = urlparse(full)
+                if parsed.scheme in ("http", "https") and parsed.netloc.lower() == base_host:
+                    urls.append(full)
+        return urls[:15]
+
+
 def get_connector_for_program(
     program_slug: str, website_url: str | None = None
-) -> NSOCConnector | WOCSConnector:
+) -> NSOCConnector | WOCSConnector | GenericWebsiteConnector:
     slug = program_slug.strip().lower()
     if slug == "nsoc":
         return NSOCConnector(source_url=website_url)
     if slug == "wocs":
         return WOCSConnector(source_url=website_url)
-    raise ValueError(f"Unsupported program slug for website connector: {program_slug}")
+    if not website_url:
+        raise ValueError(
+            f"Program '{program_slug}' must have a website_url to sync projects automatically."
+        )
+    return GenericWebsiteConnector(program_slug=slug, source_url=website_url)

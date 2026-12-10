@@ -237,6 +237,28 @@ async def get_repository(access_token: str | None, owner: str, repo: str) -> dic
         return await _get(client, f"/repos/{owner}/{repo}")
 
 
+async def get_repository_labels(
+    access_token: str | None, owner: str, repo: str
+) -> list[str]:
+    """Fetch repository label names for level-tag discovery."""
+    try:
+        async with _make_client(access_token) as client:
+            data = await _get(
+                client,
+                f"/repos/{owner}/{repo}/labels",
+                params={"per_page": 100},
+            )
+            if isinstance(data, list):
+                return [
+                    str(item.get("name") or "").strip()
+                    for item in data
+                    if isinstance(item, dict) and str(item.get("name") or "").strip()
+                ]
+    except Exception:  # noqa: BLE001
+        return []
+    return []
+
+
 async def verify_repository(access_token: str | None, github_url: str | None) -> dict[str, Any]:
     """Validate a discovered GitHub repository URL via the GitHub API."""
     parsed = parse_github_owner_repo(github_url)

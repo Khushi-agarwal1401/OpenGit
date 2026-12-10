@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
 from app.db.base import Base
+from app.db.types import json_type
 
 if TYPE_CHECKING:
     from app.models.project import Project
@@ -24,6 +25,25 @@ class Program(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     website_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    normalized_website_url: Mapped[str | None] = mapped_column(
+        String(512), nullable=True, index=True
+    )
+    rules_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    official_leaderboard_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rules_metadata: Mapped[dict | None] = mapped_column(json_type(), nullable=True)
+    # verified | unverified | rejected
+    verification_status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="verified", server_default="verified", index=True
+    )
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    verified_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -35,6 +55,9 @@ class Program(Base):
     )
     projects: Mapped[list["Project"]] = relationship(  # noqa: F821
         "Project", back_populates="program"
+    )
+    enrollments: Mapped[list["UserProgramEnrollment"]] = relationship(
+        "UserProgramEnrollment", back_populates="program", cascade="all, delete-orphan"
     )
 
     def __repr__(self) -> str:
@@ -105,3 +128,36 @@ class ScoringRule(Base):
 
     def __repr__(self) -> str:
         return f"<ScoringRule year={self.program_year_id} level={self.difficulty_level} pts={self.points}>"
+
+
+class UserProgramEnrollment(Base):
+    """Tracks which programs a user has joined and optional community verification."""
+
+    __tablename__ = "user_program_enrollments"
+    __table_args__ = (
+        UniqueConstraint("user_id", "program_id", name="uq_user_program_enrollment"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    program_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("programs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    is_confirmed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    program: Mapped["Program"] = relationship("Program", back_populates="enrollments")

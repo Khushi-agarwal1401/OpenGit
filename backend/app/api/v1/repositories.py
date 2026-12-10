@@ -80,10 +80,10 @@ async def add_repository(
     ).scalar_one_or_none()
     if program_year is None or program_year.program is None:
         raise HTTPException(status_code=404, detail="Program year not found")
-    if program_year.program.slug.lower() not in settings.supported_program_slugs:
+    if not program_year.program.is_active:
         raise HTTPException(
             status_code=400,
-            detail=f"Program {program_year.program.slug} is not supported in this version.",
+            detail=f"Program {program_year.program.slug} is inactive.",
         )
     if body.register_webhook and not settings.webhook_configured:
         raise HTTPException(
@@ -217,8 +217,8 @@ async def update_repository(
         ).scalar_one_or_none()
         if program_year is None or program_year.program is None:
             raise HTTPException(status_code=404, detail="Program year not found")
-        if program_year.program.slug.lower() not in settings.supported_program_slugs:
-            raise HTTPException(status_code=400, detail="Unsupported program")
+        if not program_year.program.is_active:
+            raise HTTPException(status_code=400, detail="Program is inactive")
         repository.program_year_id = body.program_year_id
     if body.is_monitored is not None:
         repository.is_monitored = body.is_monitored

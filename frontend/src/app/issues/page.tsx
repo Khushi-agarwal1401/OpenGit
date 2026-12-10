@@ -21,6 +21,11 @@ export default function IssuesPage() {
   const [expandedIssue, setExpandedIssue] = useState<string | null>(null);
   const [assignIssue, setAssignIssue] = useState<Issue | null>(null);
 
+  const { data: programs } = useQuery({
+    queryKey: ["programs"],
+    queryFn: () => api.programs.list().then((r) => r.data),
+  });
+
   const { data: issues, isLoading } = useQuery({
     queryKey: ["issues", search, difficulty, programSlug, myProjects],
     queryFn: () =>
@@ -110,8 +115,11 @@ export default function IssuesPage() {
             className="bg-card border border-border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
           >
             <option value="">All programs</option>
-            <option value="nsoc">NSOC</option>
-            <option value="wocs">WOCS</option>
+            {(programs ?? []).map((p) => (
+              <option key={p.id} value={p.slug}>
+                {p.name}
+              </option>
+            ))}
           </select>
 
           <select
@@ -148,7 +156,7 @@ export default function IssuesPage() {
                 onClick={() => setMyProjects(false)}
                 className="px-3 py-1.5 text-xs border border-border rounded-md hover:bg-muted text-foreground"
               >
-                Browse All Monitored NSOC &amp; WOCS Projects
+                Browse All Monitored Projects
               </button>
             )}
           </div>

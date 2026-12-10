@@ -25,8 +25,12 @@ from app.services import github_service
 from app.services.audit_service import record_audit
 from app.services.website_connectors import (
     DiscoveredProject,
+    _http_get,
+    _make_http_client,
+    check_robots_allowed,
     get_connector_for_program,
     normalize_project_url,
+    validate_public_http_url,
 )
 
 logger = get_logger(__name__)
@@ -35,25 +39,15 @@ logger = get_logger(__name__)
 async def ensure_program_setup(
     db: AsyncSession, target_slugs: list[str] | None = None
 ) -> list[tuple[Program, ProgramYear]]:
-    """Ensure NSOC/WOCS programs, an active program year, and scoring rules exist."""
-    allowed = {s.lower() for s in (target_slugs or ["nsoc", "wocs"])}
+    """Ensure built-in programs and include all active programs with a website URL."""
+    allowed = {s.lower() for s in target_slugs} if target_slugs else None
     pairs: list[tuple[Program, ProgramYear]] = []
+    seen_program_ids: set[uuid.UUID] = set()
     current_year = datetime.now(timezone.utc).year
 
-    for prog_def in PROGRAMS:
-        slug = prog_def["slug"].lower()
-        if slug not in allowed:
-            continue
-        program = (
-            await db.execute(select(Program).where(Program.slug == slug))
-        ).scalar_one_or_none()
-        if program is None:
-            program = Program(**prog_def)
-            db.add(program)
-            await db.flush()
-        elif not program.website_url and prog_def.get("website_url"):
-            program.website_url = prog_def["website_url"]
-
+    async def _ensure_year_for_program(
+        program: Program, template_slug: str | None = None
+    ) -> ProgramYear:
         year = (
             await db.execute(
                 select(ProgramYear)
@@ -84,23 +78,61 @@ async def ensure_program_setup(
             db.add(year)
             await db.flush()
 
-        existing_rules = (
-            await db.execute(
-                select(ScoringRule.id).where(ScoringRule.program_year_id == year.id)
-            )
-        ).first()
-        if existing_rules is None:
-            for rule_def in SCORING_TEMPLATES.get(slug, []):
-                db.add(
-                    ScoringRule(
-                        program_year_id=year.id,
-                        difficulty_level=rule_def["difficulty_level"],
-                        points=rule_def["points"],
-                    )
+        if template_slug and template_slug in SCORING_TEMPLATES:
+            existing_rules = (
+                await db.execute(
+                    select(ScoringRule.id).where(ScoringRule.program_year_id == year.id)
                 )
-            await db.flush()
+            ).first()
+            if existing_rules is None:
+                for rule_def in SCORING_TEMPLATES[template_slug]:
+                    db.add(
+                        ScoringRule(
+                            program_year_id=year.id,
+                            difficulty_level=rule_def["difficulty_level"],
+                            points=rule_def["points"],
+                        )
+                    )
+                await db.flush()
+        return year
 
+    for prog_def in PROGRAMS:
+        slug = prog_def["slug"].lower()
+        if allowed is not None and slug not in allowed:
+            continue
+        program = (
+            await db.execute(select(Program).where(Program.slug == slug))
+        ).scalar_one_or_none()
+        if program is None:
+            program = Program(**prog_def)
+            db.add(program)
+            await db.flush()
+        elif not program.website_url and prog_def.get("website_url"):
+            program.website_url = prog_def["website_url"]
+
+        year = await _ensure_year_for_program(program, template_slug=slug)
+        seen_program_ids.add(program.id)
         pairs.append((program, year))
+
+    # Also include dynamically added active programs from the database
+    db_programs = (
+        await db.execute(
+            select(Program)
+            .where(Program.is_active.is_(True), Program.website_url.is_not(None))
+            .order_by(Program.created_at.asc())
+        )
+    ).scalars().all()
+    for program in db_programs:
+        if program.id in seen_program_ids:
+            continue
+        if allowed is not None and program.slug.lower() not in allowed:
+            continue
+        if not (program.website_url or "").strip():
+            continue
+        year = await _ensure_year_for_program(program)
+        seen_program_ids.add(program.id)
+        pairs.append((program, year))
+
     return pairs
 
 
@@ -600,6 +632,50 @@ async def _sync_single_program(
                 )
             )
 
+    rules_changed_note: str | None = None
+    if program.rules_url:
+        try:
+            from app.services.program_discovery_service import (
+                extract_rules_metadata_from_text,
+            )
+
+            validate_public_http_url(program.rules_url)
+            async with _make_http_client() as client:
+                robots_cache: dict = {}
+                if await check_robots_allowed(client, program.rules_url, robots_cache):
+                    resp = await _http_get(client, program.rules_url)
+                    meta = extract_rules_metadata_from_text(resp.text)
+                    old_hash = (program.rules_metadata or {}).get("rules_hash")
+                    new_hash = meta.get("rules_hash")
+                    if old_hash and new_hash and old_hash != new_hash:
+                        rules_changed_note = (
+                            f"Rules page for '{program.name}' ({program.rules_url}) changed; "
+                            "existing scoring rules were preserved pending administrator review."
+                        )
+                        existing_flag = (
+                            await db.execute(
+                                select(ManualReviewFlag.id).where(
+                                    ManualReviewFlag.reason == "program_rules_changed",
+                                    ManualReviewFlag.status == "pending",
+                                    ManualReviewFlag.details == rules_changed_note,
+                                )
+                            )
+                        ).first()
+                        if existing_flag is None:
+                            db.add(
+                                ManualReviewFlag(
+                                    reason="program_rules_changed",
+                                    details=rules_changed_note,
+                                    status="pending",
+                                )
+                            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "program_rules_recheck_skipped",
+                program=program.slug,
+                error=str(exc),
+            )
+
     sync_run.status = "completed"
     sync_run.completed_at = datetime.now(timezone.utc)
     sync_run.details = {
@@ -608,6 +684,7 @@ async def _sync_single_program(
         "deactivated": deactivated_names[:50],
         "flagged_changes": flagged_changes[:50],
         "failed_verifications": failed_verifications[:50],
+        **({"rules_changed": rules_changed_note} if rules_changed_note else {}),
     }
 
     await record_audit(
