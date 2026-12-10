@@ -1,7 +1,7 @@
 """GitHub OAuth authentication endpoints.
 
 The browser receives an HttpOnly session cookie. GitHub access tokens and the
-OpenAI key never leave the server. API clients may still use a Bearer JWT.
+Gemini API key never leave the server. API clients may still use a Bearer JWT.
 """
 import asyncio
 import uuid

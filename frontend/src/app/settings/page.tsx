@@ -104,7 +104,7 @@ export default function SettingsPage() {
             <div className="divide-y divide-border">
               <StatusRow label="GitHub OAuth" ok={setup.github_oauth_configured} />
               <StatusRow label="Webhook secret" ok={setup.github_webhook_configured} />
-              <StatusRow label="AI analysis (OpenAI)" ok={setup.ai_configured} />
+              <StatusRow label="AI analysis (Google Gemini)" ok={setup.ai_configured} />
               <StatusRow
                 label="Token encryption"
                 ok={setup.token_storage_configured}

@@ -24,14 +24,22 @@ from app.services.comment_workflow_service import (
 )
 
 
-def _mock_openai_response(payload: dict, model: str = "gpt-4o-mini"):
+def _mock_gemini_response(payload: dict, model: str = "gemini-3.8-flash"):
     return SimpleNamespace(
-        model=model,
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(content=json.dumps(payload))
-            )
-        ],
+        model_version=model,
+        parsed=None,
+        text=json.dumps(payload),
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=120,
+            candidates_token_count=45,
+            total_token_count=165,
+        ),
+    )
+
+
+def _fake_gemini_client(mock_generate):
+    return SimpleNamespace(
+        aio=SimpleNamespace(models=SimpleNamespace(generate_content=mock_generate))
     )
 
 
@@ -135,13 +143,13 @@ async def test_ai_generation_uses_full_context_and_retries_bad_drafts():
     captured_prompts: list[str] = []
     call_count = 0
 
-    async def fake_create(**kwargs):
+    async def fake_generate_content(**kwargs):
         nonlocal call_count
         call_count += 1
-        captured_prompts.append(kwargs["messages"][1]["content"])
+        captured_prompts.append(kwargs["contents"])
         if call_count == 1:
             # First attempt promises an unrealistic timeline -> triggers auto-retry
-            return _mock_openai_response(
+            return _mock_gemini_response(
                 {
                     "comment_type": "assignment_request",
                     "comment": (
@@ -153,7 +161,7 @@ async def test_ai_generation_uses_full_context_and_retries_bad_drafts():
                     "referenced_technologies": ["FastAPI"],
                 }
             )
-        return _mock_openai_response(
+        return _mock_gemini_response(
             {
                 "comment_type": "assignment_request",
                 "comment": (
@@ -172,11 +180,9 @@ async def test_ai_generation_uses_full_context_and_retries_bad_drafts():
             }
         )
 
-    fake_client = SimpleNamespace(
-        chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(side_effect=fake_create)))
-    )
+    fake_client = _fake_gemini_client(AsyncMock(side_effect=fake_generate_content))
 
-    with patch("app.services.ai_service._get_client", return_value=fake_client):
+    with patch("app.services.gemini_service.get_gemini_client", return_value=fake_client):
         result = await ai_service.generate_assignment_draft(
             issue_title="Add pagination to the users API",
             issue_body="The GET /users endpoint returns all rows. Add page and per_page params.",
@@ -193,44 +199,46 @@ async def test_ai_generation_uses_full_context_and_retries_bad_drafts():
             ],
             previous_attempts=["PR #12: Draft pagination attempt (state=closed, author=@olduser)"],
             code_context="--- backend/app/api/users.py ---\ndef list_users(): pass",
+            program_name="nsoc",
+            project_name="user-service",
+            repository_full_name="nsoc-org/user-service",
         )
 
     assert call_count == 2
     assert "backend/app/api/users.py" in result["comment"]
     assert "within an hour" not in result["comment"]
+    assert result["model_used"] == "gemini-3.8-flash"
+    assert result["token_usage"]["total_tokens"] == 165
     assert result["quality_checks"]["passed"] is True
     assert "issue_comments" in result["quality_checks"]["context_sources_used"]
     assert "linked_pull_requests" in result["quality_checks"]["context_sources_used"]
     assert "source_code" in result["quality_checks"]["context_sources_used"]
     assert "maintainer1 (OWNER)" in captured_prompts[0]
     assert "PR #12" in captured_prompts[0]
+    assert "NSOC" in captured_prompts[0]
 
 
 @pytest.mark.asyncio
 async def test_ai_generation_clarification_request_when_insufficient_info():
-    fake_client = SimpleNamespace(
-        chat=SimpleNamespace(
-            completions=SimpleNamespace(
-                create=AsyncMock(
-                    return_value=_mock_openai_response(
-                        {
-                            "comment_type": "clarification_request",
-                            "comment": (
-                                "Hi! I'm interested in helping with this, could you share steps to reproduce "
-                                "and the expected behavior so I can understand the scope before requesting assignment?"
-                            ),
-                            "problem_understood": "Title mentions an error without details.",
-                            "referenced_files": [],
-                            "referenced_technologies": [],
-                            "insufficient_info_reason": "No description, reproduction steps, or code context provided.",
-                        }
-                    )
-                )
+    fake_client = _fake_gemini_client(
+        AsyncMock(
+            return_value=_mock_gemini_response(
+                {
+                    "comment_type": "clarification_request",
+                    "comment": (
+                        "Hi! I'm interested in helping with this, could you share steps to reproduce "
+                        "and the expected behavior so I can understand the scope before requesting assignment?"
+                    ),
+                    "problem_understood": "Title mentions an error without details.",
+                    "referenced_files": [],
+                    "referenced_technologies": [],
+                    "insufficient_info_reason": "No description, reproduction steps, or code context provided.",
+                }
             )
         )
     )
 
-    with patch("app.services.ai_service._get_client", return_value=fake_client):
+    with patch("app.services.gemini_service.get_gemini_client", return_value=fake_client):
         result = await ai_service.generate_assignment_draft(
             issue_title="App broken",
             issue_body="",
@@ -325,7 +333,7 @@ async def test_end_to_end_draft_edit_approve_post_and_duplicate_block(
                     "I'll trace the form submission handler and add tests. Could you assign this to me?"
                 ),
                 "comment_type": "assignment_request",
-                "model_used": "gpt-4o-mini",
+                "model_used": "gemini-3.8-flash",
                 "generated_at": datetime.now(timezone.utc),
                 "quality_checks": {"passed": True, "checks": {"relevant_to_issue": True}, "warnings": []},
             },
@@ -335,7 +343,7 @@ async def test_end_to_end_draft_edit_approve_post_and_duplicate_block(
                     "ignores valid credentials and adding regression tests. May I be assigned?"
                 ),
                 "comment_type": "assignment_request",
-                "model_used": "gpt-4o-mini",
+                "model_used": "gemini-3.8-flash",
                 "generated_at": datetime.now(timezone.utc),
                 "quality_checks": {"passed": True, "checks": {"relevant_to_issue": True}, "warnings": []},
             },
@@ -368,7 +376,7 @@ async def test_end_to_end_draft_edit_approve_post_and_duplicate_block(
                 res1 = await client.post(f"/api/v1/issues/{issue.id}/assignment-draft")
                 assert res1.status_code == 201
                 d1 = res1.json()
-                assert d1["model_used"] == "gpt-4o-mini"
+                assert d1["model_used"] == "gemini-3.8-flash"
                 assert d1["approval_status"] == "pending"
                 assert d1["posting_status"] == "not_posted"
                 assert d1["issue_url"] == issue.github_url
@@ -473,7 +481,7 @@ async def test_substantial_issue_change_before_posting_triggers_reanalysis_and_r
             "files_to_investigate": ["globals.css"],
             "complexity_assessment": "Moderate",
             "confidence_score": 0.9,
-            "model_used": "gpt-4o-mini",
+            "model_used": "gemini-3.8-flash",
             "raw_response": {},
         }
     )
@@ -482,7 +490,7 @@ async def test_substantial_issue_change_before_posting_triggers_reanalysis_and_r
             {
                 "comment": "Hi! I'd like to add dark mode styling support. Could you assign this to me?",
                 "comment_type": "assignment_request",
-                "model_used": "gpt-4o-mini",
+                "model_used": "gemini-3.8-flash",
                 "generated_at": datetime.now(timezone.utc),
                 "quality_checks": {"passed": True, "checks": {}, "warnings": []},
             },
@@ -492,7 +500,7 @@ async def test_substantial_issue_change_before_posting_triggers_reanalysis_and_r
                     "in `globals.css`. I'd like to implement both themes and persistence. Could you assign this to me?"
                 ),
                 "comment_type": "assignment_request",
-                "model_used": "gpt-4o-mini",
+                "model_used": "gemini-3.8-flash",
                 "generated_at": datetime.now(timezone.utc),
                 "quality_checks": {"passed": True, "checks": {}, "warnings": []},
             },
@@ -614,3 +622,148 @@ async def test_posting_blocked_if_issue_assigned_or_closed_on_github(
                 post_mock.assert_not_awaited()
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_gemini_issue_analysis_validates_caches_and_regenerates_on_change(
+    db: AsyncSession,
+    nsoc_repo: Repository,
+    contributor_user: User,
+):
+    from app.services import gemini_service
+    from app.services.comment_workflow_service import ensure_issue_analysis
+
+    issue = await _make_open_issue(db, nsoc_repo, number=204)
+    gh_account = (
+        await db.execute(select(GithubAccount).where(GithubAccount.user_id == contributor_user.id))
+    ).scalar_one()
+    gh_account.access_token_encrypted = encrypt_token("ghp_test_token")
+    await db.commit()
+
+    payload = {
+        "issue_summary": "The login submit button ignores valid credentials.",
+        "problem": "Click handler in src/auth/login.tsx fails to dispatch sign-in request.",
+        "expected_outcome": "Valid credentials submit and authenticate user.",
+        "difficulty": "Level 2",
+        "difficulty_reason": "Requires tracing frontend form state and auth handler.",
+        "confidence": 0.9,
+        "required_skills": ["React", "TypeScript"],
+        "implementation_plan": ["Inspect submit handler in src/auth/login.tsx", "Add unit test"],
+        "relevant_files": ["src/auth/login.tsx"],
+        "possible_blockers": ["Validation state edge cases"],
+        "test_suggestions": ["Verify login submit calls API with valid credentials"],
+        "assignment_comment": (
+            "Hi! I'd like to work on this login submission bug by checking `src/auth/login.tsx` "
+            "and adding tests. Could you please assign it to me?"
+        ),
+    }
+
+    # First call returns malformed schema ("Level 99"), second returns valid structured JSON -> retry succeeds
+    bad_response = _mock_gemini_response({"difficulty": "Level 99"})
+    good_response = _mock_gemini_response(payload)
+    gen_mock = AsyncMock(side_effect=[bad_response, good_response, good_response, good_response])
+    fake_client = _fake_gemini_client(gen_mock)
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: contributor_user
+    try:
+        with (
+            patch("app.services.gemini_service.get_gemini_client", return_value=fake_client),
+            patch("app.services.github_service.get_issue_comments", AsyncMock(return_value=[])),
+            patch("app.services.github_service.get_repository_readme", AsyncMock(return_value="README")),
+            patch("app.services.github_service.get_repository_contributing", AsyncMock(return_value="")),
+            patch("app.services.github_service.get_repository_code_context", AsyncMock(return_value="")),
+            patch("app.services.github_service.get_issue_cross_referenced_prs", AsyncMock(return_value=[])),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                res = await client.post(f"/api/v1/issues/{issue.id}/analyze")
+                assert res.status_code == 200
+                assert gen_mock.await_count == 2
+
+            row = (
+                await db.execute(select(AIIssueAnalysis).where(AIIssueAnalysis.issue_id == issue.id))
+            ).scalar_one()
+            assert row.difficulty_estimate == "Level 2"
+            assert row.confidence_score == 0.9
+            assert row.model_used == "gemini-3.8-flash"
+            assert row.issue_content_hash is not None
+            assert row.token_usage == {"prompt_tokens": 120, "output_tokens": 45, "total_tokens": 165}
+
+            # Same content hash -> hits cache without calling Gemini again
+            cached = await ensure_issue_analysis(
+                db, issue=issue, labels=["bug"], context={}, repository=nsoc_repo
+            )
+            assert cached is not None
+            assert gen_mock.await_count == 2
+
+            # Substantial change -> hash differs -> automatically regenerates via Gemini
+            issue.body = "Updated: login form crashes when MFA code field is rendered."
+            refreshed = await ensure_issue_analysis(
+                db, issue=issue, labels=["bug"], context={}, repository=nsoc_repo
+            )
+            assert refreshed is not None
+            assert gen_mock.await_count == 3
+
+            # Test standalone difficulty, implementation, and PR assistance services
+            diff_res = await gemini_service.estimate_difficulty(
+                title=issue.title, body=issue.body, labels=["bug"], program_name="nsoc"
+            )
+            assert diff_res["difficulty"] in {"Level 1", "Level 2", "Level 3"}
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_gemini_difficulty_implementation_and_pr_services():
+    from app.services import gemini_service
+
+    diff_resp = _mock_gemini_response(
+        {
+            "difficulty": "level 1",
+            "difficulty_reason": "Small UI copy and test fix.",
+            "confidence": 0.88,
+            "required_skills": ["React"],
+        }
+    )
+    impl_resp = _mock_gemini_response(
+        {
+            "implementation_plan": ["Inspect header toggle component", "Update theme state"],
+            "relevant_files": ["src/components/ThemeToggle.tsx"],
+            "possible_blockers": ["Hydration mismatch on SSR"],
+            "test_suggestions": ["Toggle theme updates class on html element"],
+        }
+    )
+    pr_resp = _mock_gemini_response(
+        {
+            "pr_summary": "Implements dark mode toggle using Tailwind dark class.",
+            "issue_alignment": "Addresses dark mode requirement cleanly.",
+            "missing_acceptance_criteria": [],
+            "suggested_tests": ["Verify preference persists across reload"],
+            "potential_improvements": ["Avoid flash of wrong theme on load"],
+        }
+    )
+    fake_client = _fake_gemini_client(AsyncMock(side_effect=[diff_resp, impl_resp, pr_resp]))
+
+    with patch("app.services.gemini_service.get_gemini_client", return_value=fake_client):
+        diff = await gemini_service.estimate_difficulty(
+            title="Add dark mode", body="Theme toggle", labels=["enhancement"], program_name="wocs"
+        )
+        impl = await gemini_service.suggest_implementation(
+            title="Add dark mode", body="Theme toggle", labels=["enhancement"], program_name="wocs"
+        )
+        pr_help = await gemini_service.analyze_pull_request(
+            pr_number=42,
+            pr_title="Add dark mode toggle",
+            pr_body="Fixes #10",
+            issue_number=10,
+            issue_title="Add dark mode",
+            issue_body="Theme toggle",
+            program_name="wocs",
+            repository_full_name="wocs-org/ui-app",
+        )
+
+    assert diff["difficulty"] == "Level 1"
+    assert impl["relevant_files"] == ["src/components/ThemeToggle.tsx"]
+    assert pr_help["pr_summary"].startswith("Implements dark mode")

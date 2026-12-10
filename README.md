@@ -85,7 +85,8 @@ The API server automatically runs Alembic migrations and seeds the database on s
 | `GITHUB_CLIENT_ID` | From your GitHub OAuth App |
 | `GITHUB_CLIENT_SECRET` | From your GitHub OAuth App |
 | `GITHUB_WEBHOOK_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"` |
-| `OPENAI_API_KEY` | From https://platform.openai.com/api-keys |
+| `GEMINI_API_KEY` | From https://aistudio.google.com/apikey |
+| `GEMINI_MODEL` | Defaults to `gemini-3.8-flash` |
 
 ---
 

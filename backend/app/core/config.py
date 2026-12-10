@@ -58,10 +58,10 @@ class Settings(BaseSettings):
     NSOC_PROJECTS_API_URL: str = "https://nexus-be-7xkn.onrender.com/api/v1/projects"
     WOCS_PROJECTS_URL: str = "https://woc.codesocial.tech/projects"
 
-    # OpenAI
-    OPENAI_API_KEY: str = ""
-    OPENAI_MODEL: str = "gpt-4o-mini"
-    OPENAI_TIMEOUT_SECONDS: float = 60.0
+    # Google Gemini
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_TIMEOUT_SECONDS: float = 60.0
 
     # Encryption key for GitHub tokens and repository webhook secrets at rest.
     ENCRYPTION_KEY: str = ""
@@ -139,7 +139,8 @@ class Settings(BaseSettings):
 
     @property
     def ai_configured(self) -> bool:
-        return bool(self.OPENAI_API_KEY)
+        key = (self.GEMINI_API_KEY or "").strip()
+        return bool(key and key != "your_gemini_api_key")
 
     @property
     def encryption_configured(self) -> bool:
@@ -152,7 +153,7 @@ class Settings(BaseSettings):
         return self.github_oauth_configured
 
     @property
-    def is_openai_configured(self) -> bool:
+    def is_gemini_configured(self) -> bool:
         return self.ai_configured
 
     @property
@@ -193,7 +194,7 @@ class Settings(BaseSettings):
             "GITHUB_CLIENT_ID": self.GITHUB_CLIENT_ID,
             "GITHUB_CLIENT_SECRET": self.GITHUB_CLIENT_SECRET,
             "GITHUB_WEBHOOK_SECRET": self.GITHUB_WEBHOOK_SECRET,
-            "OPENAI_API_KEY": self.OPENAI_API_KEY,
+            "GEMINI_API_KEY": self.GEMINI_API_KEY,
             "ENCRYPTION_KEY": self.ENCRYPTION_KEY,
         }
         missing = [name for name, value in required.items() if not value]

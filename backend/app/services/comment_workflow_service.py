@@ -268,16 +268,24 @@ async def ensure_issue_analysis(
     issue: Issue,
     labels: list[str],
     context: dict[str, Any],
+    repository: Repository | None = None,
     force_refresh: bool = False,
+    raise_on_error: bool = False,
 ) -> dict[str, Any] | None:
-    """Return existing AIIssueAnalysis or re-analyze when requested/stale."""
+    """Return cached AIIssueAnalysis by content hash, or re-analyze via Gemini when needed."""
     existing = (
         await db.execute(
             select(AIIssueAnalysis).where(AIIssueAnalysis.issue_id == issue.id)
         )
     ).scalar_one_or_none()
 
-    if existing is not None and not force_refresh:
+    content_hash = compute_issue_content_hash(issue.title, issue.body, labels)
+    cache_matches = (
+        existing is not None
+        and (existing.issue_content_hash is None or existing.issue_content_hash == content_hash)
+    )
+
+    if cache_matches and not force_refresh:
         return {
             "plain_explanation": existing.plain_explanation,
             "expected_outcome": existing.expected_outcome,
@@ -289,32 +297,46 @@ async def ensure_issue_analysis(
     if not force_refresh and existing is None:
         return None
 
+    repo = repository or issue.__dict__.get("repository")
+    program_name = getattr(repo, "program_slug", "") or ""
+    project_name = getattr(repo, "name", "") or ""
+    repo_full_name = getattr(repo, "full_name", "") or ""
+    repo_description = getattr(repo, "description", "") or ""
+
     try:
-        comment_texts = [
-            (c.get("body") or "").strip()
-            for c in (context.get("raw_comments") or [])
-            if isinstance(c, dict) and c.get("body")
-        ]
         analysis_data = await ai_service.analyze_issue(
             title=issue.title,
             body=issue.body or "",
             labels=labels,
-            comments=comment_texts,
+            comments=context.get("raw_comments") or [],
             readme_excerpt=context.get("readme") or "",
             contributing_excerpt=context.get("contributing") or "",
             code_context=context.get("code_context") or "",
+            program_name=program_name,
+            project_name=project_name,
+            repository_full_name=repo_full_name,
+            repository_description=repo_description,
+            previous_attempts=context.get("previous_attempts") or [],
         )
+        filtered = {
+            field: value
+            for field, value in analysis_data.items()
+            if hasattr(AIIssueAnalysis, field)
+        }
+        filtered["issue_content_hash"] = content_hash
+
         if existing is not None:
-            for field, value in analysis_data.items():
-                if hasattr(existing, field):
-                    setattr(existing, field, value)
+            for field, value in filtered.items():
+                setattr(existing, field, value)
             existing.analyzed_at = datetime.now(timezone.utc)
         else:
-            db.add(AIIssueAnalysis(issue_id=issue.id, **analysis_data))
+            db.add(AIIssueAnalysis(issue_id=issue.id, **filtered))
         await db.flush()
         return analysis_data
     except ai_service.AIConfigurationError:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("inline_reanalysis_failed", issue_id=str(issue.id), error=str(exc))
+        if raise_on_error:
+            raise
         return None

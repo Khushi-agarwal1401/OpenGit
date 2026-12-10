@@ -62,7 +62,7 @@ async def get_setup_status(db: AsyncSession = Depends(get_db)):
             "Configure the webhook secret (GITHUB_WEBHOOK_SECRET) and expose POST /webhooks/github."
         )
     if not ai:
-        missing_steps.append("Configure OPENAI_API_KEY to enable AI issue analysis.")
+        missing_steps.append("Configure GEMINI_API_KEY to enable AI issue analysis.")
     if not token_storage:
         missing_steps.append("Configure ENCRYPTION_KEY to store GitHub tokens securely.")
     if len(programs) < 2:

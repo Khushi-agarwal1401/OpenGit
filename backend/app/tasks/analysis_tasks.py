@@ -13,9 +13,11 @@ from app.core.security import decrypt_token
 from app.db.base import AsyncSessionLocal
 from app.models.ai import AIIssueAnalysis
 from app.models.issue import Issue
+from app.models.program import Program, ProgramYear
 from app.models.repository import Repository
 from app.models.user import GithubAccount, User
 from app.services import ai_service, github_service
+from app.services.comment_workflow_service import compute_issue_content_hash
 
 logger = get_logger(__name__)
 
@@ -78,9 +80,24 @@ async def _analyze_issue(issue_id: uuid.UUID, requesting_user_id: str | None) ->
             return
 
         repository = (
-            await db.execute(select(Repository).where(Repository.id == issue.repository_id))
+            await db.execute(
+                select(Repository)
+                .options(selectinload(Repository.program_year).selectinload(ProgramYear.program))
+                .where(Repository.id == issue.repository_id)
+            )
         ).scalar_one_or_none()
         if repository is None:
+            return
+
+        label_names = [label.name for label in issue.labels]
+        content_hash = compute_issue_content_hash(issue.title, issue.body, label_names)
+        existing = (
+            await db.execute(
+                select(AIIssueAnalysis).where(AIIssueAnalysis.issue_id == issue_id)
+            )
+        ).scalar_one_or_none()
+        if existing is not None and existing.issue_content_hash == content_hash:
+            logger.info("analysis_cache_hit", issue_id=str(issue_id))
             return
 
         token_user_id = await _resolve_token_user_id(db, requesting_user_id)
@@ -125,25 +142,30 @@ async def _analyze_issue(issue_id: uuid.UUID, requesting_user_id: str | None) ->
         analysis_data = await ai_service.analyze_issue(
             title=issue.title,
             body=issue.body or "",
-            labels=[label.name for label in issue.labels],
+            labels=label_names,
             comments=comments_text,
             readme_excerpt=readme,
             contributing_excerpt=contributing,
             code_context=code_context,
+            program_name=getattr(repository, "program_slug", "") or "",
+            project_name=getattr(repository, "name", "") or "",
+            repository_full_name=getattr(repository, "full_name", "") or "",
+            repository_description=getattr(repository, "description", "") or "",
         )
 
-        existing = (
-            await db.execute(
-                select(AIIssueAnalysis).where(AIIssueAnalysis.issue_id == issue_id)
-            )
-        ).scalar_one_or_none()
+        filtered = {
+            field: value
+            for field, value in analysis_data.items()
+            if hasattr(AIIssueAnalysis, field)
+        }
+        filtered["issue_content_hash"] = content_hash
+
         if existing:
-            for field, value in analysis_data.items():
-                if hasattr(existing, field):
-                    setattr(existing, field, value)
+            for field, value in filtered.items():
+                setattr(existing, field, value)
             existing.analyzed_at = datetime.now(timezone.utc)
         else:
-            db.add(AIIssueAnalysis(issue_id=issue_id, **analysis_data))
+            db.add(AIIssueAnalysis(issue_id=issue_id, **filtered))
 
         await db.commit()
         logger.info("analysis_complete", issue_id=str(issue_id))

@@ -216,7 +216,7 @@ async def trigger_analysis(
     if not settings.ai_configured:
         raise HTTPException(
             status_code=503,
-            detail="AI analysis is not configured. Set OPENAI_API_KEY.",
+            detail="AI analysis is not configured. Set GEMINI_API_KEY.",
         )
     issue = await _load_issue_for_assignment(db, issue_id)
     repository = issue.repository
@@ -243,13 +243,20 @@ async def trigger_analysis(
             "code_context": "",
         }
 
-    await ensure_issue_analysis(
-        db,
-        issue=issue,
-        labels=[label.name for label in issue.labels],
-        context=context,
-        force_refresh=True,
-    )
+    try:
+        await ensure_issue_analysis(
+            db,
+            issue=issue,
+            labels=[label.name for label in issue.labels],
+            context=context,
+            repository=repository,
+            force_refresh=True,
+            raise_on_error=True,
+        )
+    except ai_service.AIConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Gemini analysis failed: {exc}")
     await db.commit()
     return {"message": "Analysis complete", "issue_id": str(issue_id)}
 
@@ -312,6 +319,7 @@ async def _create_draft_record(
         issue=issue,
         labels=label_names,
         context=context,
+        repository=repository,
         force_refresh=force_reanalyze,
     )
     skills = (
@@ -333,6 +341,10 @@ async def _create_draft_record(
             previous_attempts=context["previous_attempts"],
             code_context=context["code_context"],
             regenerate_feedback=regenerate_feedback,
+            program_name=getattr(repository, "program_slug", "") or "",
+            project_name=getattr(repository, "name", "") or "",
+            repository_full_name=getattr(repository, "full_name", "") or "",
+            repository_description=getattr(repository, "description", "") or "",
         )
     except ai_service.AIConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
@@ -386,7 +398,7 @@ async def create_assignment_draft(
     if not settings.ai_configured:
         raise HTTPException(
             status_code=503,
-            detail="AI drafting is not configured. Set OPENAI_API_KEY.",
+            detail="AI drafting is not configured. Set GEMINI_API_KEY.",
         )
 
     should_regenerate = regenerate or (body.regenerate if body else False)

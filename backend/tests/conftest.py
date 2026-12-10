@@ -19,7 +19,8 @@ os.environ.setdefault("REDIS_URL", "redis://localhost:6379/15")
 os.environ.setdefault("GITHUB_CLIENT_ID", "test-client")
 os.environ.setdefault("GITHUB_CLIENT_SECRET", "test-secret")
 os.environ.setdefault("GITHUB_WEBHOOK_SECRET", "test-webhook-secret")
-os.environ.setdefault("OPENAI_API_KEY", "sk-test-fake-key")
+os.environ.setdefault("GEMINI_API_KEY", "test-gemini-fake-key")
+os.environ.setdefault("GEMINI_MODEL", "gemini-3.8-flash")
 # Valid, deterministic Fernet key for tests.
 os.environ.setdefault(
     "ENCRYPTION_KEY", "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="

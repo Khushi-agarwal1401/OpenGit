@@ -450,3 +450,47 @@ async def get_my_history(
         "pull_requests": [_pull_request_payload(pr) for pr in prs],
         "awards": [_award_payload(award) for award in awards],
     }
+
+
+@router.post("/me/pull-requests/{pr_id}/ai-assist")
+async def assist_my_pull_request(
+    pr_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Advisory Gemini PR assistance comparing PR changes against its linked issue."""
+    from fastapi import HTTPException
+    from app.services import gemini_service
+
+    if not settings.ai_configured:
+        raise HTTPException(
+            status_code=503,
+            detail="AI PR assistance is not configured. Set GEMINI_API_KEY.",
+        )
+
+    pr = (
+        await db.execute(
+            select(PullRequest)
+            .options(*PR_LOAD)
+            .where(PullRequest.id == pr_id, PullRequest.author_id == current_user.id)
+        )
+    ).scalar_one_or_none()
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull request not found")
+
+    linked_issue = pr.issue_links[0].issue if pr.issue_links else None
+    try:
+        return await gemini_service.analyze_pull_request(
+            pr_number=pr.github_pr_number,
+            pr_title=pr.title,
+            pr_body=pr.body or "",
+            issue_number=linked_issue.github_issue_number if linked_issue else None,
+            issue_title=linked_issue.title if linked_issue else "",
+            issue_body=(linked_issue.body or "") if linked_issue else "",
+            program_name=pr.program_slug or "",
+            repository_full_name=pr.repository_full_name or "",
+        )
+    except gemini_service.GeminiConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Gemini PR assistance failed: {exc}")

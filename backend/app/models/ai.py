@@ -44,6 +44,8 @@ class AIIssueAnalysis(Base):
     complexity_assessment: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 0.0–1.0
     confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    issue_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    token_usage: Mapped[dict | None] = mapped_column(json_type(), nullable=True)
     raw_response: Mapped[dict | None] = mapped_column(json_type(), nullable=True)
     analyzed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
