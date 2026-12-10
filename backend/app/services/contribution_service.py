@@ -320,8 +320,14 @@ async def upsert_issue(
     issue.updated_at = parse_github_datetime(data.get("updated_at")) or issue.updated_at
     issue.closed_at = parse_github_datetime(data.get("closed_at")) or issue.closed_at
     assignees = data.get("assignees") or []
+    if not assignees and data.get("assignee"):
+        assignees = [data["assignee"]]
     issue.is_assigned = bool(assignees)
-    issue.assignee_github_username = assignees[0].get("login") if assignees else None
+    issue.assignee_github_username = (
+        assignees[0].get("login")
+        if assignees and isinstance(assignees[0], dict)
+        else None
+    )
 
     occurred_at = (
         parse_github_datetime(data.get("updated_at"))

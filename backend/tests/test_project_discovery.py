@@ -705,11 +705,22 @@ async def test_list_issues_my_projects_and_compact_difficulty_filter(
         github_url=f"https://github.com/{wocs_repo.full_name}/issues/100",
         is_assigned=False,
     )
-    db.add_all([my_issue, other_issue])
+    assigned_issue = Issue(
+        repository_id=nsoc_repo.id,
+        github_issue_id=99003,
+        github_issue_number=101,
+        title="Already assigned NSOC task",
+        state="open",
+        github_url=f"https://github.com/{nsoc_repo.full_name}/issues/101",
+        is_assigned=True,
+        assignee_github_username="someone_else",
+    )
+    db.add_all([my_issue, other_issue, assigned_issue])
     await db.flush()
     db.add_all([
         IssueLabel(issue_id=my_issue.id, name="level3"),
         IssueLabel(issue_id=other_issue.id, name="level 3"),
+        IssueLabel(issue_id=assigned_issue.id, name="level3"),
     ])
     await db.commit()
 

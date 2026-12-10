@@ -61,6 +61,10 @@ class GithubAccount(Base):
     github_username: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     # access_token is Fernet-encrypted at the application layer before storing
     access_token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    refresh_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     token_scope: Mapped[str | None] = mapped_column(Text, nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     profile_url: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -767,3 +767,106 @@ async def test_gemini_difficulty_implementation_and_pr_services():
     assert diff["difficulty"] == "Level 1"
     assert impl["relevant_files"] == ["src/components/ThemeToggle.tsx"]
     assert pr_help["pr_summary"].startswith("Implements dark mode")
+
+
+@pytest.mark.asyncio
+async def test_gemini_quota_fallback_to_next_model():
+    from google.genai import errors as genai_errors
+    from app.services import gemini_service
+
+    quota_err = genai_errors.APIError(
+        429,
+        {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded"}},
+    )
+    fallback_ok = _mock_gemini_response(
+        {
+            "difficulty": "Level 2",
+            "difficulty_reason": "Touches API handler and tests.",
+            "confidence": 0.85,
+            "required_skills": ["FastAPI"],
+        },
+        model="gemini-3.7-flash",
+    )
+
+    attempted_models: list[str] = []
+
+    async def fake_generate(**kwargs):
+        attempted_models.append(kwargs["model"])
+        if len(attempted_models) == 1:
+            raise quota_err
+        return fallback_ok
+
+    fake_client = _fake_gemini_client(AsyncMock(side_effect=fake_generate))
+    with patch("app.services.gemini_service.get_gemini_client", return_value=fake_client):
+        res = await gemini_service.estimate_difficulty(
+            title="Add pagination",
+            body="Add page and per_page params",
+            labels=["enhancement"],
+        )
+
+    assert len(attempted_models) == 2
+    assert attempted_models[0] == "gemini-3.8-flash"
+    assert attempted_models[1] == "gemini-3.7-flash"
+    assert res["model_used"] == "gemini-3.7-flash"
+
+
+@pytest.mark.asyncio
+async def test_nvidia_fallback_when_all_gemini_models_exhausted(monkeypatch):
+    from google.genai import errors as genai_errors
+    from app.core.config import settings
+    from app.services import gemini_service
+
+    quota_err = genai_errors.APIError(
+        429,
+        {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded"}},
+    )
+    fake_client = _fake_gemini_client(AsyncMock(side_effect=quota_err))
+    monkeypatch.setattr(settings, "NVIDIA_API_KEY", "nvapi-test-fallback")
+
+    mock_http_resp = SimpleNamespace(
+        raise_for_status=lambda: None,
+        json=lambda: {
+            "model": "nvidia/nemotron-3.5-bolt-e4b",
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "difficulty": "Level 2",
+                                "difficulty_reason": "Touches pagination query logic.",
+                                "confidence": 0.87,
+                                "required_skills": ["FastAPI"],
+                            }
+                        )
+                    }
+                }
+            ],
+            "usage": {"prompt_tokens": 90, "completion_tokens": 35, "total_tokens": 125},
+        },
+    )
+
+    mock_post = AsyncMock(return_value=mock_http_resp)
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return SimpleNamespace(post=mock_post)
+
+        async def __aexit__(self, *args):
+            return False
+
+    with (
+        patch("app.services.gemini_service.get_gemini_client", return_value=fake_client),
+        patch("app.services.gemini_service.httpx.AsyncClient", _FakeAsyncClient),
+    ):
+        res = await gemini_service.estimate_difficulty(
+            title="Add pagination",
+            body="Add page and per_page params",
+            labels=["enhancement"],
+        )
+
+    assert res["model_used"] == "nvidia/nemotron-3.5-bolt-e4b"
+    assert res["difficulty"] == "Level 2"
+    assert res["token_usage"]["total_tokens"] == 125

@@ -96,12 +96,21 @@ async def github_callback(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
 
     access_token = token_data.get("access_token")
+    refresh_token = token_data.get("refresh_token")
+    expires_in = token_data.get("expires_in")
     token_scope = token_data.get("scope", "")
     if not access_token:
         detail = "Failed to obtain GitHub access token"
         if format == "redirect":
             return _callback_error_redirect("missing_token", detail)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
+
+    from datetime import datetime, timedelta, timezone
+    token_expires_at = (
+        datetime.now(timezone.utc) + timedelta(seconds=int(expires_in))
+        if expires_in
+        else None
+    )
 
     try:
         gh_user = await get_authenticated_user(access_token)
@@ -120,6 +129,7 @@ async def github_callback(
 
     try:
         encrypted_token = encrypt_token(access_token)
+        encrypted_refresh = encrypt_token(refresh_token) if refresh_token else None
     except ConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -133,6 +143,9 @@ async def github_callback(
 
     if gh_account:
         gh_account.access_token_encrypted = encrypted_token
+        if encrypted_refresh is not None:
+            gh_account.refresh_token_encrypted = encrypted_refresh
+        gh_account.token_expires_at = token_expires_at
         gh_account.token_scope = token_scope
         gh_account.avatar_url = avatar_url
         gh_account.github_username = github_username
@@ -169,6 +182,8 @@ async def github_callback(
             github_user_id=github_user_id,
             github_username=github_username,
             access_token_encrypted=encrypted_token,
+            refresh_token_encrypted=encrypted_refresh,
+            token_expires_at=token_expires_at,
             token_scope=token_scope,
             avatar_url=avatar_url,
             profile_url=gh_user.get("html_url"),

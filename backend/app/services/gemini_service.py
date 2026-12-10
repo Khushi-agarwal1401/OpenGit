@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from typing import Any, Optional, Type, TypeVar
 
+import httpx
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, ValidationError
@@ -54,7 +55,19 @@ class GeminiResponseError(RuntimeError):
     """Raised when Gemini returns malformed or unvalidatable output."""
 
 
+class GeminiQuotaExceededError(RuntimeError):
+    """Raised when all configured Gemini models hit API quota limits."""
+
+
 AIConfigurationError = GeminiConfigurationError
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    if code == 429:
+        return True
+    msg = str(exc)
+    return "429" in msg or "RESOURCE_EXHAUSTED" in msg
 
 
 def is_gemini_configured() -> bool:
@@ -80,6 +93,10 @@ def _strip_json_fences(raw_text: str) -> str:
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return cleaned[start : end + 1].strip()
     return cleaned.strip()
 
 
@@ -118,6 +135,85 @@ def _validate_sdk_response(response: Any, schema_cls: Type[T]) -> T:
         raise GeminiResponseError(f"Gemini JSON failed Pydantic validation: {exc}") from exc
 
 
+async def _call_nvidia_fallback_structured(
+    schema_cls: Type[T],
+    *,
+    operation: str,
+    system_instruction: str,
+    user_prompt: str,
+    temperature: float,
+    max_output_tokens: int,
+) -> tuple[T, str, dict[str, int]]:
+    """Fallback structured generation using the configured NVIDIA NIM API key."""
+    api_key = (settings.NVIDIA_API_KEY or "").strip()
+    if not api_key:
+        raise GeminiQuotaExceededError("NVIDIA fallback API key is not configured.")
+
+    model_name = settings.NVIDIA_MODEL
+    url = f"{settings.NVIDIA_BASE_URL.rstrip('/')}/chat/completions"
+
+    @retry(
+        stop=stop_after_attempt(2),
+        wait=wait_exponential(multiplier=1, min=1, max=4),
+        retry=retry_if_exception_type((GeminiResponseError, httpx.HTTPError)),
+        reraise=True,
+    )
+    async def _invoke_nvidia() -> tuple[T, str, dict[str, int]]:
+        logger.info("nvidia_fallback_request_start", operation=operation, model=model_name)
+        async with httpx.AsyncClient(timeout=settings.GEMINI_TIMEOUT_SECONDS) as http:
+            resp = await http.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model_name,
+                    "messages": [
+                        {"role": "system", "content": system_instruction},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": temperature,
+                    "max_tokens": max(max_output_tokens, 2048),
+                },
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+
+        choices = payload.get("choices") or []
+        msg = (choices[0].get("message") or {}) if choices else {}
+        raw_content = msg.get("content") or msg.get("reasoning_content") or ""
+        raw_json = _strip_json_fences(raw_content)
+        if not raw_json:
+            raise GeminiResponseError("NVIDIA fallback returned empty content")
+        try:
+            validated = schema_cls.model_validate_json(raw_json)
+        except ValidationError as exc:
+            raise GeminiResponseError(f"NVIDIA JSON failed Pydantic validation: {exc}") from exc
+
+        usage_raw = payload.get("usage") or {}
+        usage: dict[str, int] = {}
+        for src_key, dest_key in (
+            ("prompt_tokens", "prompt_tokens"),
+            ("completion_tokens", "output_tokens"),
+            ("total_tokens", "total_tokens"),
+        ):
+            val = usage_raw.get(src_key)
+            if isinstance(val, int):
+                usage[dest_key] = val
+
+        used_model = payload.get("model") or model_name
+        logger.info(
+            "nvidia_fallback_request_complete",
+            operation=operation,
+            model=used_model,
+            token_usage=usage,
+        )
+        return validated, used_model, usage
+
+    return await _invoke_nvidia()
+
+
 async def _call_gemini_structured(
     schema_cls: Type[T],
     *,
@@ -127,40 +223,99 @@ async def _call_gemini_structured(
     temperature: float,
     max_output_tokens: int,
 ) -> tuple[T, str, dict[str, int]]:
-    client = get_gemini_client()
-    model_name = settings.GEMINI_MODEL
+    last_error: Exception | None = None
+    has_nvidia = bool((settings.NVIDIA_API_KEY or "").strip())
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=8),
-        retry=retry_if_exception_type((GeminiResponseError, ConnectionError, TimeoutError, OSError)),
-        reraise=True,
-    )
-    async def _invoke() -> tuple[T, str, dict[str, int]]:
-        logger.info("gemini_request_start", operation=operation, model=model_name)
-        response = await client.aio.models.generate_content(
-            model=model_name,
-            contents=user_prompt,
-            config=types.GenerateContentConfig(
+    try:
+        client = get_gemini_client()
+    except GeminiConfigurationError:
+        if has_nvidia:
+            return await _call_nvidia_fallback_structured(
+                schema_cls,
+                operation=operation,
                 system_instruction=system_instruction,
+                user_prompt=user_prompt,
                 temperature=temperature,
                 max_output_tokens=max_output_tokens,
-                response_mime_type="application/json",
-                response_schema=schema_cls,
-            ),
-        )
-        validated = _validate_sdk_response(response, schema_cls)
-        usage = _extract_token_usage(response)
-        used_model = getattr(response, "model_version", None) or model_name
-        logger.info(
-            "gemini_request_complete",
-            operation=operation,
-            model=used_model,
-            token_usage=usage,
-        )
-        return validated, used_model, usage
+            )
+        raise
 
-    return await _invoke()
+    candidates: list[str] = []
+    for candidate in [settings.GEMINI_MODEL, *settings.gemini_fallback_models]:
+        if candidate and candidate not in candidates:
+            candidates.append(candidate)
+
+    for model_name in candidates:
+        @retry(
+            stop=stop_after_attempt(2),
+            wait=wait_exponential(multiplier=1, min=1, max=4),
+            retry=retry_if_exception_type((GeminiResponseError, ConnectionError, TimeoutError, OSError)),
+            reraise=True,
+        )
+        async def _invoke(target_model: str = model_name) -> tuple[T, str, dict[str, int]]:
+            logger.info("gemini_request_start", operation=operation, model=target_model)
+            response = await client.aio.models.generate_content(
+                model=target_model,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                    max_output_tokens=max_output_tokens,
+                    response_mime_type="application/json",
+                    response_schema=schema_cls,
+                ),
+            )
+            validated = _validate_sdk_response(response, schema_cls)
+            usage = _extract_token_usage(response)
+            used_model = getattr(response, "model_version", None) or target_model
+            logger.info(
+                "gemini_request_complete",
+                operation=operation,
+                model=used_model,
+                token_usage=usage,
+            )
+            return validated, used_model, usage
+
+        try:
+            return await _invoke()
+        except Exception as exc:
+            last_error = exc
+            if _is_quota_error(exc):
+                logger.warning(
+                    "gemini_model_quota_exhausted",
+                    operation=operation,
+                    model=model_name,
+                )
+                continue
+            if isinstance(exc, GeminiResponseError):
+                logger.warning(
+                    "gemini_model_invalid_response_fallback",
+                    operation=operation,
+                    model=model_name,
+                    error=str(exc),
+                )
+                continue
+            raise
+
+    if has_nvidia:
+        logger.warning("gemini_exhausted_switching_to_nvidia", operation=operation)
+        return await _call_nvidia_fallback_structured(
+            schema_cls,
+            operation=operation,
+            system_instruction=system_instruction,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+        )
+
+    if last_error is not None and _is_quota_error(last_error):
+        raise GeminiQuotaExceededError(
+            "Gemini API free-tier daily quota was exceeded across all configured Gemini models. "
+            "Please wait for the quota reset or update GEMINI_API_KEY / billing in Google AI Studio."
+        ) from last_error
+    if last_error is not None:
+        raise last_error
+    raise GeminiQuotaExceededError("No Gemini models configured.")
 
 
 def _safe_string_list(value: Any) -> list[str]:
@@ -205,7 +360,7 @@ async def analyze_issue(
         system_instruction=ISSUE_ANALYSIS_SYSTEM_INSTRUCTION,
         user_prompt=prompt,
         temperature=0.3,
-        max_output_tokens=2048,
+        max_output_tokens=8192,
     )
 
     approach_parts = [f"{i + 1}. {step}" for i, step in enumerate(validated.implementation_plan)]
@@ -261,7 +416,7 @@ async def estimate_difficulty(
         system_instruction=DIFFICULTY_ESTIMATION_SYSTEM_INSTRUCTION,
         user_prompt=prompt,
         temperature=0.2,
-        max_output_tokens=512,
+        max_output_tokens=2048,
     )
     return {
         **validated.model_dump(mode="json"),
@@ -300,7 +455,7 @@ async def suggest_implementation(
         system_instruction=IMPLEMENTATION_SUGGESTION_SYSTEM_INSTRUCTION,
         user_prompt=prompt,
         temperature=0.3,
-        max_output_tokens=1024,
+        max_output_tokens=4096,
     )
     return {
         **validated.model_dump(mode="json"),
@@ -339,7 +494,7 @@ async def analyze_pull_request(
         system_instruction=PR_ASSISTANCE_SYSTEM_INSTRUCTION,
         user_prompt=prompt,
         temperature=0.3,
-        max_output_tokens=1024,
+        max_output_tokens=4096,
     )
     return {
         **validated.model_dump(mode="json"),
@@ -610,7 +765,7 @@ async def generate_assignment_comment(
             system_instruction=COMMENT_GENERATION_SYSTEM_INSTRUCTION,
             user_prompt=prompt,
             temperature=0.4,
-            max_output_tokens=1024,
+            max_output_tokens=4096,
         )
 
     parsed, model_used, token_usage = await _call_gemini(feedback_note or None)

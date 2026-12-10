@@ -18,12 +18,11 @@ export default function IssuesPage() {
   const [difficulty, setDifficulty] = useState("");
   const [programSlug, setProgramSlug] = useState("");
   const [myProjects, setMyProjects] = useState(true);
-  const [showAssigned, setShowAssigned] = useState<boolean | undefined>(false);
   const [expandedIssue, setExpandedIssue] = useState<string | null>(null);
   const [assignIssue, setAssignIssue] = useState<Issue | null>(null);
 
   const { data: issues, isLoading } = useQuery({
-    queryKey: ["issues", search, difficulty, programSlug, myProjects, showAssigned],
+    queryKey: ["issues", search, difficulty, programSlug, myProjects],
     queryFn: () =>
       api.issues
         .list({
@@ -31,12 +30,16 @@ export default function IssuesPage() {
           difficulty: difficulty || undefined,
           program_slug: programSlug || undefined,
           my_projects: myProjects,
-          is_assigned: showAssigned,
+          is_assigned: false,
           state: "open",
           per_page: 50,
         })
         .then((r) => r.data),
   });
+
+  const visibleIssues = (issues ?? []).filter(
+    (issue) => !issue.is_assigned && !issue.assignee_github_username
+  );
 
   const syncMutation = useMutation({
     mutationFn: () => api.issues.syncOpen({ my_projects: myProjects }).then((r) => r.data),
@@ -123,16 +126,6 @@ export default function IssuesPage() {
               </option>
             ))}
           </select>
-
-          <label className="flex items-center gap-2 text-sm cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showAssigned === undefined}
-              onChange={(e) => setShowAssigned(e.target.checked ? undefined : false)}
-              className="rounded"
-            />
-            Show assigned
-          </label>
         </div>
 
         {/* Issue list */}
@@ -142,13 +135,13 @@ export default function IssuesPage() {
               <div key={i} className="h-24 bg-muted animate-pulse rounded-lg" />
             ))}
           </div>
-        ) : !issues?.length ? (
+        ) : !visibleIssues.length ? (
           <div className="text-center py-12 text-muted-foreground space-y-3">
             <Search className="w-8 h-8 mx-auto opacity-30" />
             <p>
               {myProjects
                 ? "No open unassigned issues found in the projects you've contributed to yet."
-                : "No issues found"}
+                : "No open unassigned issues found"}
             </p>
             {myProjects && (
               <button
@@ -161,7 +154,7 @@ export default function IssuesPage() {
           </div>
         ) : (
           <div className="space-y-2">
-            {issues.map((issue) => (
+            {visibleIssues.map((issue) => (
               <IssueCard
                 key={issue.id}
                 issue={issue}

@@ -58,10 +58,16 @@ class Settings(BaseSettings):
     NSOC_PROJECTS_API_URL: str = "https://nexus-be-7xkn.onrender.com/api/v1/projects"
     WOCS_PROJECTS_URL: str = "https://woc.codesocial.tech/projects"
 
-    # Google Gemini
+    # Google Gemini (primary)
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_FALLBACK_MODELS: str = "gemini-3.7-flash,gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.5-flash"
     GEMINI_TIMEOUT_SECONDS: float = 60.0
+
+    # NVIDIA NIM (optional fallback when Gemini quota is exhausted)
+    NVIDIA_API_KEY: str = ""
+    NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
+    NVIDIA_MODEL: str = "nvidia/nemotron-3.5-bolt-e4b"
 
     # Encryption key for GitHub tokens and repository webhook secrets at rest.
     ENCRYPTION_KEY: str = ""
@@ -106,6 +112,14 @@ class Settings(BaseSettings):
         return [item.strip() for item in value.split(",") if item.strip()]
 
     @property
+    def gemini_fallback_models(self) -> list[str]:
+        return [
+            item.strip()
+            for item in self.GEMINI_FALLBACK_MODELS.split(",")
+            if item.strip()
+        ]
+
+    @property
     def supported_program_slugs(self) -> set[str]:
         return {
             item.strip().lower()
@@ -140,7 +154,9 @@ class Settings(BaseSettings):
     @property
     def ai_configured(self) -> bool:
         key = (self.GEMINI_API_KEY or "").strip()
-        return bool(key and key != "your_gemini_api_key")
+        gemini_ok = bool(key and key != "your_gemini_api_key")
+        nvidia_ok = bool((self.NVIDIA_API_KEY or "").strip())
+        return gemini_ok or nvidia_ok
 
     @property
     def encryption_configured(self) -> bool:

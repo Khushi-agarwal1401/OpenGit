@@ -492,5 +492,7 @@ async def assist_my_pull_request(
         )
     except gemini_service.GeminiConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    except gemini_service.GeminiQuotaExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Gemini PR assistance failed: {exc}")

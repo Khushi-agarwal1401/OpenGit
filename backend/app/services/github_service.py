@@ -136,6 +136,31 @@ async def exchange_code_for_token(code: str) -> dict:
         return data
 
 
+async def refresh_access_token(refresh_token: str) -> dict:
+    """Refresh an expiring GitHub App OAuth user access token."""
+    if not settings.is_github_configured:
+        raise GitHubConfigurationError("GitHub OAuth is not configured")
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            settings.GITHUB_OAUTH_TOKEN_URL,
+            json={
+                "client_id": settings.GITHUB_CLIENT_ID,
+                "client_secret": settings.GITHUB_CLIENT_SECRET,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+            headers={"Accept": "application/json"},
+            timeout=30.0,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if "error" in data or not data.get("access_token"):
+            raise GitHubAuthError(
+                f"GitHub token refresh failed: {data.get('error_description', data.get('error', 'missing token'))}"
+            )
+        return data
+
+
 # ------ User profile ------
 
 async def get_authenticated_user(access_token: str) -> dict:

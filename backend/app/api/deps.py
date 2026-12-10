@@ -1,4 +1,5 @@
 """FastAPI dependency injection utilities."""
+from datetime import datetime, timedelta, timezone
 import uuid
 from typing import Optional
 
@@ -8,9 +9,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, decrypt_token, encrypt_token
 from app.db.base import get_db
 from app.models.user import GithubAccount, User
+from app.services import github_service
 
 security = HTTPBearer(auto_error=False)
 
@@ -81,3 +83,33 @@ async def get_github_account(
             detail="GitHub account not connected. Please complete GitHub OAuth.",
         )
     return account
+
+
+async def ensure_valid_github_token(
+    db: AsyncSession,
+    account: GithubAccount,
+    *,
+    force_refresh: bool = False,
+) -> str:
+    """Return a usable GitHub token, refreshing expiring GitHub App tokens when available."""
+    now = datetime.now(timezone.utc)
+    expires_at = account.token_expires_at
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    needs_refresh = force_refresh or (
+        expires_at is not None and expires_at <= now + timedelta(minutes=2)
+    )
+    if needs_refresh and account.refresh_token_encrypted:
+        refresh_tok = decrypt_token(account.refresh_token_encrypted)
+        refreshed = await github_service.refresh_access_token(refresh_tok)
+        new_access = refreshed["access_token"]
+        account.access_token_encrypted = encrypt_token(new_access)
+        if refreshed.get("refresh_token"):
+            account.refresh_token_encrypted = encrypt_token(refreshed["refresh_token"])
+        if refreshed.get("expires_in"):
+            account.token_expires_at = now + timedelta(seconds=int(refreshed["expires_in"]))
+        await db.flush()
+        return new_access
+
+    return decrypt_token(account.access_token_encrypted)

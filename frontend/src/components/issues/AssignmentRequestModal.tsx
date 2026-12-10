@@ -28,6 +28,8 @@ export function AssignmentRequestModal({ issue, onClose }: Props) {
   const [approved, setApproved] = useState(false);
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
+  const [needsGithubReconnect, setNeedsGithubReconnect] = useState(false);
+  const [isReconnecting, setIsReconnecting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -67,7 +69,15 @@ export function AssignmentRequestModal({ issue, onClose }: Props) {
       applyDraft(response.data);
     },
     onError: (err: any) => {
-      setErrorMessage(err.response?.data?.detail ?? "Failed to generate draft");
+      const msg = err.response?.data?.detail ?? "Failed to generate draft";
+      if (err.response?.status === 409) {
+        queryClient.invalidateQueries({ queryKey: ["issues"] });
+      }
+      setErrorMessage(msg);
+      setNeedsGithubReconnect(
+        err.response?.status === 401 ||
+          /github.*(token|expired|revoked|reconnect)/i.test(String(msg))
+      );
       setStep("error");
     },
   });
@@ -99,7 +109,15 @@ export function AssignmentRequestModal({ issue, onClose }: Props) {
         applyDraft(payload.regenerated_draft as AssignmentDraft);
         return;
       }
-      setErrorMessage(payload?.detail ?? "Failed to post comment");
+      const msg = payload?.detail ?? "Failed to post comment";
+      if (err.response?.status === 409) {
+        queryClient.invalidateQueries({ queryKey: ["issues"] });
+      }
+      setErrorMessage(msg);
+      setNeedsGithubReconnect(
+        err.response?.status === 401 ||
+          /github.*(token|expired|revoked|reconnect)/i.test(String(msg))
+      );
       setStep("error");
     },
   });
@@ -435,6 +453,24 @@ export function AssignmentRequestModal({ issue, onClose }: Props) {
             </p>
           </div>
           <div className="flex justify-center gap-2">
+            {needsGithubReconnect && (
+              <button
+                type="button"
+                disabled={isReconnecting}
+                onClick={async () => {
+                  setIsReconnecting(true);
+                  try {
+                    const res = await api.auth.getLoginUrl();
+                    window.location.href = res.data.authorization_url;
+                  } catch {
+                    setIsReconnecting(false);
+                  }
+                }}
+                className="px-4 py-2 text-sm bg-primary text-primary-foreground rounded-md hover:bg-primary/90 font-medium disabled:opacity-50"
+              >
+                {isReconnecting ? "Redirecting..." : "Reconnect GitHub"}
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}

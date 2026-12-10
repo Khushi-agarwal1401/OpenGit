@@ -6,15 +6,15 @@ from typing import List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_current_user, get_db, get_github_account
+from app.api.deps import ensure_valid_github_token, get_current_user, get_db, get_github_account
 from app.core.config import settings
 from app.core.security import ConfigurationError, decrypt_token
 from app.models.ai import AIIssueAnalysis, AssignmentCommentDraft
-from app.models.issue import Issue, IssueLabel
+from app.models.issue import Issue, IssueAssignment, IssueLabel
 from app.models.program import Program, ProgramYear
 from app.models.repository import Repository
 from app.models.user import GithubAccount, User
@@ -79,7 +79,7 @@ async def list_issues(
     repository_id: Optional[uuid.UUID] = None,
     my_projects: bool = False,
     state: Optional[str] = Query(None, pattern="^(open|closed|all)$"),
-    is_assigned: Optional[bool] = None,
+    is_assigned: Optional[bool] = False,
     difficulty: Optional[str] = None,
     search: Optional[str] = None,
     page: int = Query(1, ge=1),
@@ -145,8 +145,18 @@ async def list_issues(
     elif not state:
         query = query.where(Issue.state == "open")
 
-    if is_assigned is not None:
-        query = query.where(Issue.is_assigned == is_assigned)
+    if is_assigned is False:
+        active_assignment = exists().where(
+            IssueAssignment.issue_id == Issue.id,
+            IssueAssignment.is_current.is_(True),
+        )
+        query = query.where(
+            Issue.is_assigned.is_(False),
+            Issue.assignee_github_username.is_(None),
+            ~active_assignment,
+        )
+    elif is_assigned is True:
+        query = query.where(Issue.is_assigned.is_(True))
 
     if search:
         term = f"%{search.strip()}%"
@@ -255,6 +265,8 @@ async def trigger_analysis(
         )
     except ai_service.AIConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    except ai_service.GeminiQuotaExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Gemini analysis failed: {exc}")
     await db.commit()
@@ -348,6 +360,8 @@ async def _create_draft_record(
         )
     except ai_service.AIConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    except ai_service.GeminiQuotaExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not generate draft: {exc}")
 
@@ -423,9 +437,14 @@ async def create_assignment_draft(
         )
 
     try:
-        access_token = decrypt_token(gh_account.access_token_encrypted)
+        access_token = await ensure_valid_github_token(db, gh_account)
     except ConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    except github_service.GitHubAuthError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your GitHub authorization expired or was revoked. Please reconnect your GitHub account.",
+        )
 
     latest_issue: dict | None = None
     raw_comments: list[dict] | None = None
@@ -437,6 +456,18 @@ async def create_assignment_draft(
             issue.github_issue_number,
         )
         await sync_issue_from_github_payload(db, issue, latest_issue)
+    except github_service.GitHubAuthError:
+        try:
+            access_token = await ensure_valid_github_token(db, gh_account, force_refresh=True)
+            latest_issue = await github_service.get_issue(
+                access_token,
+                repository.owner,
+                repository.name,
+                issue.github_issue_number,
+            )
+            await sync_issue_from_github_payload(db, issue, latest_issue)
+        except Exception:
+            latest_issue = None
     except github_service.GitHubNotFoundError:
         raise HTTPException(status_code=404, detail="Issue no longer exists on GitHub")
     except Exception:
@@ -655,9 +686,14 @@ async def post_assignment_request(
     repository = issue.repository
 
     try:
-        access_token = decrypt_token(gh_account.access_token_encrypted)
+        access_token = await ensure_valid_github_token(db, gh_account)
     except ConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    except github_service.GitHubAuthError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your GitHub authorization expired or was revoked. Please reconnect your GitHub account.",
+        )
 
     # Re-check GitHub's live state to avoid posting on a closed/assigned/changed issue.
     try:
@@ -667,6 +703,22 @@ async def post_assignment_request(
             repository.name,
             issue.github_issue_number,
         )
+    except github_service.GitHubAuthError:
+        try:
+            access_token = await ensure_valid_github_token(db, gh_account, force_refresh=True)
+            latest = await github_service.get_issue(
+                access_token,
+                repository.owner,
+                repository.name,
+                issue.github_issue_number,
+            )
+        except github_service.GitHubAuthError:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Your GitHub token expired or was revoked. Please reconnect your GitHub account.",
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Could not verify issue state: {exc}")
     except github_service.GitHubNotFoundError:
         raise HTTPException(status_code=404, detail="Issue no longer exists on GitHub")
     except Exception as exc:
@@ -778,6 +830,14 @@ async def post_assignment_request(
             repo=repository.name,
             issue_number=issue.github_issue_number,
             body=body.draft_text,
+        )
+    except github_service.GitHubAuthError as exc:
+        draft.posting_status = "failed"
+        draft.posting_error = str(exc)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your GitHub token expired or was revoked. Please reconnect your GitHub account.",
         )
     except github_service.GitHubError as exc:
         draft.posting_status = "failed"
