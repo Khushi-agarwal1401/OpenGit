@@ -46,6 +46,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      IN_PROCESS_SCHEDULER_ENABLED: "false"
     ports:
       - "8000:8000"
     depends_on:
@@ -73,6 +74,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      DB_DISABLE_POOL: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -95,6 +97,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      DB_DISABLE_POOL: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -117,6 +120,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      DB_DISABLE_POOL: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,6 +129,29 @@ services:
     volumes:
       - ./backend:/app
     command: celery -A app.tasks.celery_app worker -Q sync -c 1 -l info
+
+  # ---- Celery Beat (periodic scheduler: 30m repo/user sync & 12h website sync) ----
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: tracker_beat
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tracker:tracker@postgres:5432/tracker_db
+      SYNC_DATABASE_URL: postgresql://tracker:tracker@postgres:5432/tracker_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      DB_DISABLE_POOL: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: celery -A app.tasks.celery_app beat -l info
 
   # ---- Frontend ----
   frontend:

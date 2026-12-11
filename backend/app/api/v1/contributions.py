@@ -3,7 +3,9 @@
 Every list endpoint supports the same ``program_slug`` and ``year`` filters so
 NSOC and WOCS (and separate program years) are never mixed accidentally.
 """
+import asyncio
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -228,14 +230,33 @@ async def sync_my_contributions(
     return await reconcile_user_contributions(db, current_user.id)
 
 
-async def _ensure_user_synced(db: AsyncSession, current_user: User) -> None:
-    if (
-        current_user.last_contributions_synced_at is None
-        and settings.APP_ENV.lower() != "test"
-    ):
-        from app.services.user_sync_service import reconcile_user_contributions
+async def _background_refresh_user(user_id: uuid.UUID) -> None:
+    from app.db.base import AsyncSessionLocal
+    from app.services.user_sync_service import reconcile_user_contributions
 
+    try:
+        async with AsyncSessionLocal() as bg_db:
+            await reconcile_user_contributions(bg_db, user_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _ensure_user_synced(db: AsyncSession, current_user: User) -> None:
+    if settings.APP_ENV.lower() == "test":
+        return
+
+    from app.services.user_sync_service import reconcile_user_contributions
+
+    last_synced = current_user.last_contributions_synced_at
+    if last_synced is None:
         await reconcile_user_contributions(db, current_user.id)
+        return
+
+    if last_synced.tzinfo is None:
+        last_synced = last_synced.replace(tzinfo=timezone.utc)
+    max_age = timedelta(minutes=max(1, int(settings.SYNC_INTERVAL_MINUTES)))
+    if datetime.now(timezone.utc) - last_synced >= max_age:
+        asyncio.create_task(_background_refresh_user(current_user.id))
 
 
 @router.get("/me", summary="Overview of my contributions")

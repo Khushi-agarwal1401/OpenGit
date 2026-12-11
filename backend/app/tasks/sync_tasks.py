@@ -186,8 +186,8 @@ async def _sync_pull_requests(repository_id: uuid.UUID, admin_user_id: str | Non
 
 @shared_task
 def sync_all_repositories():
-    """Periodic fallback for every monitored repository."""
-    import asyncio
+    """Periodic fallback for every monitored repository and active contributor."""
+    from app.services.user_sync_service import reconcile_user_contributions
 
     async def _run():
         async with AsyncSessionLocal() as db:
@@ -196,9 +196,27 @@ def sync_all_repositories():
                     select(Repository.id).where(Repository.is_monitored.is_(True))
                 )
             ).scalars().all()
-        for repo_id in repos:
-            sync_repository_issues.delay(str(repo_id), None)
-            sync_repository_pull_requests.delay(str(repo_id), None)
+            user_ids = (
+                await db.execute(
+                    select(User.id)
+                    .join(GithubAccount, GithubAccount.user_id == User.id)
+                    .where(User.is_active.is_(True))
+                )
+            ).scalars().all()
+
+            for repo_id in repos:
+                sync_repository_issues.delay(str(repo_id), None)
+                sync_repository_pull_requests.delay(str(repo_id), None)
+
+            for uid in user_ids:
+                try:
+                    await reconcile_user_contributions(db, uid)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "periodic_user_reconcile_failed",
+                        user_id=str(uid),
+                        error=str(exc),
+                    )
 
     asyncio.run(_run())
 

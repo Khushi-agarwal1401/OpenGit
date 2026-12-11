@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     WEBSITE_SYNC_INTERVAL_HOURS: int = 12
     WEBSITE_SYNC_REQUEST_DELAY_SECONDS: float = 0.25
     AUTO_SYNC_ON_STARTUP: bool = True
+    IN_PROCESS_SCHEDULER_ENABLED: bool = True
 
     # Official program project directories
     NSOC_PROJECTS_URL: str = "https://www.nsoc.in/projects"

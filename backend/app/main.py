@@ -2,39 +2,20 @@
 FastAPI application entry point.
 """
 from contextlib import asynccontextmanager
-import asyncio
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.logging import configure_logging, get_logger
-from app.db.base import AsyncSessionLocal
-from app.models.project import SyncRun
+from app.services.scheduler_service import (
+    start_background_scheduler,
+    stop_background_scheduler,
+)
 
 configure_logging()
 logger = get_logger(__name__)
-
-
-async def _run_initial_website_sync() -> None:
-    """Run initial project discovery once if no sync run has been recorded yet."""
-    from app.services.project_sync_service import sync_program_websites
-
-    try:
-        async with AsyncSessionLocal() as db:
-            has_run = (await db.execute(select(SyncRun.id).limit(1))).first()
-            if has_run is not None:
-                return
-            logger.info("initial_website_sync_starting")
-            await sync_program_websites(
-                db,
-                trigger_type="initial_setup",
-                enqueue_issue_sync=True,
-            )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("initial_website_sync_failed", error=str(exc))
 
 
 @asynccontextmanager
@@ -47,18 +28,16 @@ async def lifespan(app: FastAPI):
     if missing:
         logger.warning("incomplete_setup", missing=missing)
     logger.info("startup", env=settings.APP_ENV)
-    startup_sync_task: asyncio.Task | None = None
-    if settings.APP_ENV.lower() != "test" and settings.AUTO_SYNC_ON_STARTUP:
-        startup_sync_task = asyncio.create_task(_run_initial_website_sync())
+    if settings.APP_ENV.lower() != "test" and settings.IN_PROCESS_SCHEDULER_ENABLED:
+        start_background_scheduler()
     yield
-    if startup_sync_task is not None and not startup_sync_task.done():
-        startup_sync_task.cancel()
+    stop_background_scheduler()
     logger.info("shutdown")
 
 
 app = FastAPI(
     title="Open-Source Contribution Tracker",
-    description="Track NSOC and WOCS contributions with AI-powered issue analysis.",
+    description="Track open-source program contributions with AI-powered issue analysis.",
     version="1.0.0",
     lifespan=lifespan,
 )
