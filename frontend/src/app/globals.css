@@ -2,54 +2,97 @@
 @tailwind components;
 @tailwind utilities;
 
+@property --inner-size {
+  syntax: "<length-percentage>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --outer-size {
+  syntax: "<length-percentage>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
+    color-scheme: light;
+    --in-oklab: ;
+    --background: 214 33% 97%;
+    --foreground: 222 47% 9%;
     --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
+    --card-foreground: 222 47% 9%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-    --primary: 221.2 83.2% 53.3%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 221.2 83.2% 53.3%;
+    --popover-foreground: 222 47% 9%;
+    --primary: 221 83% 50%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 214 32% 92%;
+    --secondary-foreground: 222 47% 11%;
+    --muted: 214 28% 93%;
+    --muted-foreground: 215 20% 36%;
+    --accent: 214 32% 92%;
+    --accent-foreground: 222 47% 11%;
+    --destructive: 0 84% 48%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 214 24% 85%;
+    --input: 214 24% 85%;
+    --ring: 221 83% 50%;
     --radius: 0.5rem;
+    --grid-line: rgba(15, 23, 42, 0.055);
+    --hero-glow: rgba(37, 99, 235, 0.14);
+    --hero-glow-secondary: rgba(14, 165, 233, 0.11);
+    --spotlight-tint: rgba(37, 99, 235, 0.09);
   }
 
   .dark {
-    --background: 222.2 84% 4.9%;
+    color-scheme: dark;
+    --background: 224 52% 4.5%;
     --foreground: 210 40% 98%;
-    --card: 222.2 84% 4.9%;
+    --card: 223 44% 7.5%;
     --card-foreground: 210 40% 98%;
-    --popover: 222.2 84% 4.9%;
+    --popover: 223 44% 7.5%;
     --popover-foreground: 210 40% 98%;
-    --primary: 217.2 91.2% 59.8%;
-    --primary-foreground: 222.2 47.4% 11.2%;
-    --secondary: 217.2 32.6% 17.5%;
+    --primary: 217 91% 60%;
+    --primary-foreground: 222 47% 9%;
+    --secondary: 220 32% 14%;
     --secondary-foreground: 210 40% 98%;
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
-    --accent: 217.2 32.6% 17.5%;
+    --muted: 221 34% 13%;
+    --muted-foreground: 215 20% 70%;
+    --accent: 220 32% 16%;
     --accent-foreground: 210 40% 98%;
-    --destructive: 0 62.8% 30.6%;
+    --destructive: 0 63% 48%;
     --destructive-foreground: 210 40% 98%;
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
-    --ring: 224.3 76.3% 48%;
+    --border: 220 26% 16%;
+    --input: 220 26% 16%;
+    --ring: 217 91% 60%;
+    --grid-line: rgba(148, 163, 184, 0.065);
+    --hero-glow: rgba(59, 130, 246, 0.24);
+    --hero-glow-secondary: rgba(6, 182, 212, 0.15);
+    --spotlight-tint: rgba(56, 189, 248, 0.12);
+  }
+
+  @supports (background: linear-gradient(in oklab, white, black)) {
+    :root {
+      --in-oklab: in oklab;
+    }
   }
 }
 
 @layer base {
+  html {
+    scroll-padding-top: 5rem;
+    -webkit-tap-highlight-color: transparent;
+  }
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
   * {
     @apply border-border;
   }
@@ -63,5 +106,174 @@
     overflow: hidden;
     overscroll-behavior: contain;
     background-color: rgb(0 0 0 / 0.6);
+  }
+}
+
+/* Architectural horizon spotlight + blueprint coordinate grid */
+.hero-horizon {
+  position: relative;
+  background-image:
+    radial-gradient(
+      ellipse 75% 50% at 50% -6% var(--in-oklab),
+      var(--hero-glow),
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 45% 35% at 82% 28% var(--in-oklab),
+      var(--hero-glow-secondary),
+      transparent 70%
+    ),
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    100% 100%,
+    48px 48px,
+    48px 48px;
+  background-position:
+    center top,
+    center top,
+    top center,
+    top center;
+}
+
+.dark .workbench-frame {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.04),
+    0 32px 80px -24px rgba(37, 99, 235, 0.25),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+.workbench-frame {
+  box-shadow:
+    0 24px 60px -24px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.7);
+}
+
+/* Anchor-positioned active tab underline with forced-colors & non-anchor fallbacks */
+.workbench-tablist {
+  position: relative;
+}
+
+.workbench-tablist::before {
+  content: "";
+  position: absolute;
+  position-anchor: --active-program-tab;
+  inset-block-end: 0;
+  inset-inline-start: calc(anchor(self-start) + 8px);
+  inset-inline-end: calc(anchor(self-end) + 8px);
+  block-size: 2px;
+  border-radius: 9999px;
+  background: hsl(var(--primary));
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .workbench-tablist::before {
+    transition:
+      inset-inline-start 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      inset-inline-end 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@media (forced-colors: active) {
+  .workbench-tablist::before {
+    background: CanvasText;
+  }
+}
+
+.workbench-tab[aria-selected="true"] {
+  anchor-name: --active-program-tab;
+}
+
+@supports not (position-anchor: --active-program-tab) {
+  .workbench-tablist::before {
+    content: none;
+  }
+  .workbench-tab {
+    position: relative;
+  }
+  .workbench-tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline: 8px;
+    border-block-end: 2px solid hsl(var(--primary));
+  }
+  @media (forced-colors: active) {
+    .workbench-tab[aria-selected="true"]::after {
+      border-block-end-color: CanvasText;
+    }
+  }
+}
+
+/* Interactive pointer spotlight layer (modern-web-guidance: interactive-content-reveal) */
+.spotlight-card {
+  position: relative;
+  --mouse-x: 50%;
+  --mouse-y: 50%;
+}
+
+.spotlight-layer {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    circle at var(--mouse-x) var(--mouse-y),
+    var(--spotlight-tint),
+    transparent 65%
+  );
+  -webkit-mask-image: radial-gradient(
+    circle at var(--mouse-x) var(--mouse-y),
+    black var(--inner-size, 0%),
+    transparent var(--outer-size, 0%)
+  );
+  mask-image: radial-gradient(
+    circle at var(--mouse-x) var(--mouse-y),
+    black var(--inner-size, 0%),
+    transparent var(--outer-size, 0%)
+  );
+  mask-repeat: no-repeat;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .spotlight-layer {
+    transition:
+      --inner-size 0.22s ease-out,
+      --outer-size 0.22s ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spotlight-layer {
+    transition: none;
+  }
+}
+
+.spotlight-card:hover {
+  --inner-size: 110px;
+  --outer-size: 260px;
+}
+
+/* Progressive scroll-driven entry reveal (compositor-only, opt-in for no-preference) */
+@media (prefers-reduced-motion: no-preference) {
+  @supports ((animation-timeline: view()) and (animation-range: entry)) {
+    @keyframes section-reveal {
+      entry 0% {
+        opacity: 0.35;
+        transform: translateY(16px);
+      }
+      entry 100% {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .scroll-reveal {
+      animation: section-reveal auto linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 28%;
+    }
   }
 }
